@@ -98,11 +98,23 @@ func (s *PubSub) ConsumerInit(ch rabbitmq.Channel, exchange, subtopic, col strin
 // monotonic: a stale writer (e.g. a monitoring tick that started before a
 // renewal committed) can never move them backwards. For those keys we keep
 // MAX(stored, incoming), so a paid renewal is never clobbered regardless of
-// message ordering between the monitoring and billing flows.
+// message ordering between the monitoring and billing flows. A snapshot that
+// simply omits a date key keeps the stored one: the tick loaded the instance
+// before the start invoice opened the period and would otherwise drop it, and
+// the next tick would charge that period again.
 //
 // A writer that legitimately needs to move a date backwards (e.g. cancel_renew)
 // sets the transient "_authoritative_dates" flag in the payload to bypass the
 // guard. The flag is stripped before persisting.
+//
+// start_period_granted is kept once set. A stale snapshot that omits it would
+// make a redelivered start invoice grant the period a second time. An incoming
+// false clears it, which is how a refund of that invoice records the rewind.
+//
+// start_period_revoked is kept once set. While the incoming snapshot does not
+// carry it, stored payment dates win outright: the snapshot was loaded before
+// the refund and still has the paid-until dates. A later renewal loads the
+// flag with the instance and may move the dates forward again.
 //
 // serviceId, once stored, is kept. A monitoring tick that started before the
 // order finished publishes a snapshot without it and would otherwise drop the
@@ -113,15 +125,49 @@ const updateDataQuery = `
 LET force = @data["_authoritative_dates"] == true
 LET incoming = UNSET(@data, "_authoritative_dates")
 LET stored = DOCUMENT(@@collection, @key).data
+LET storedData = IS_OBJECT(stored) ? stored : {}
 LET guards = MERGE(APPEND([{}], (
     FOR k IN ATTRIBUTES(incoming)
         FILTER k == "last_monitoring"
             OR k == "next_payment_date"
             OR RIGHT(k, 16) == "_last_monitoring"
             OR RIGHT(k, 18) == "_next_payment_date"
-        FILTER IS_NUMBER(incoming[k]) AND IS_NUMBER(stored[k])
-        RETURN { [k]: MAX([stored[k], incoming[k]]) }
+        FILTER IS_NUMBER(incoming[k]) AND IS_NUMBER(storedData[k])
+        RETURN { [k]: MAX([storedData[k], incoming[k]]) }
 )))
+LET keptDates = MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        FILTER !HAS(incoming, k) OR !IS_NUMBER(incoming[k])
+        RETURN { [k]: storedData[k] }
+)))
+LET granted = incoming.start_period_granted == false
+    ? { start_period_granted: false }
+    : (storedData.start_period_granted == true || incoming.start_period_granted == true
+        ? { start_period_granted: true }
+        : {})
+LET revoked = incoming.start_period_revoked == false
+    ? { start_period_revoked: false }
+    : (storedData.start_period_revoked == true || incoming.start_period_revoked == true
+        ? { start_period_revoked: true }
+        : {})
+LET freezeDates = storedData.start_period_revoked == true
+    AND incoming.start_period_revoked != true
+    AND incoming.start_period_revoked != false
+    AND NOT force
+LET frozenDates = freezeDates ? MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        RETURN { [k]: storedData[k] }
+))) : {}
 LET storedService = (IS_NUMBER(stored.serviceId) AND stored.serviceId > 0) ? stored.serviceId : null
 LET incomingService = (IS_NUMBER(incoming.serviceId) AND incoming.serviceId > 0) ? incoming.serviceId : null
 LET serviceId = storedService != null ? storedService : incomingService
@@ -132,6 +178,10 @@ LET keepError = (!bound AND IS_STRING(stored.error) AND stored.error != "" AND i
 LET merged = MERGE(
     incoming,
     force ? {} : guards,
+    keptDates,
+    granted,
+    revoked,
+    frozenDates,
     bound ? { serviceId: serviceId } : {},
     keepError,
     { is_monitored: true }
