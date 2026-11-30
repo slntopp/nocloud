@@ -184,6 +184,7 @@ const types = [
   "bots",
   "domains",
   "acronis",
+  "mondoo",
   "ssl",
   "b24-apps",
 ];
