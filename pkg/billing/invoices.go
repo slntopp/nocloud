@@ -1238,7 +1238,7 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 	debitNet := graph.Round(inv.GetSubtotal(), invCurrency.Precision, invCurrency.Rounding)
 	rounded := graph.Round(balance, invCurrency.Precision, invCurrency.Rounding)
 	if rounded < debitNet {
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	if err = checkAdditionalProperties(invConf, *inv, acc); err != nil {
@@ -1281,7 +1281,7 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 			zap.String("invoice", inv.GetUuid()),
 			zap.Float64("balance_rounded", rounded),
 			zap.Float64("invoice_subtotal", inv.GetSubtotal()))
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	log.Debug("Generating transaction after invoice payment")
@@ -1333,6 +1333,13 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 	}
 
 	return connect.NewResponse(&pb.PayWithBalanceResponse{Success: true}), nil
+}
+
+// notEnoughBalance is the message the cabinet shows when PayWithBalance is refused.
+// A grpc status.Error is forwarded by Connect as code "unknown" and the text
+// "rpc error: code = FailedPrecondition desc = ...".
+func notEnoughBalance() error {
+	return connect.NewError(connect.CodeFailedPrecondition, errors.New("You do not have enough funds on your balance"))
 }
 
 func (s *BillingServiceServer) PayWithBalance(ctx context.Context, r *connect.Request[pb.PayWithBalanceRequest]) (*connect.Response[pb.PayWithBalanceResponse], error) {
@@ -1465,7 +1472,7 @@ func (s *BillingServiceServer) payWithBalanceWhmcsInvoice(ctx context.Context, i
 
 	rounded := graph.Round(balance, invCurrency.Precision, invCurrency.Rounding)
 	if rounded < float64(inv.Balance) {
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	if errPay := s.whmcsGateway.PayInvoice(ctx, int(invId), true); errPay != nil {
