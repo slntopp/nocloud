@@ -2466,6 +2466,35 @@ func bundledInstanceAlreadyStarted(err error) bool {
 	return strings.Contains(err.Error(), "already has auto_start enabled")
 }
 
+func (s *BillingServiceServer) applyInstanceStartCredit(ctx context.Context, log *zap.Logger, inst *ipb.Instance, defCurr *pb.Currency, instanceID string) error {
+	acc, err := s.instances.GetInstanceOwner(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	cost, _, err := s.promocodes.GetDiscountPriceByInstance(inst, true, true)
+	if err != nil {
+		return fmt.Errorf("failed to get instance price: %w", err)
+	}
+	// Accounts without a currency are billed in the default one.
+	accCurr := acc.GetCurrency()
+	if accCurr == nil {
+		accCurr = defCurr
+	}
+	cost, err = s.currencies.Convert(ctx, defCurr, accCurr, cost)
+	if err != nil {
+		log.Error("Failed to convert cost", zap.Error(err))
+		return fmt.Errorf("failed to convert cost: %w", err)
+	}
+	if _, err = s.applyTransaction(ctx, -cost, acc.GetUuid(), accCurr, false, &applyTransactionMeta{
+		TransactionType: "transaction top-up",
+		InstanceUUID:    instanceID,
+		Description:     fmt.Sprintf("Instance start balance credit (%s)", instanceID),
+	}); err != nil {
+		return fmt.Errorf("failed to apply transaction: %w", err)
+	}
+	return nil
+}
+
 func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *zap.Logger, inv *graph.Invoice, defCurr *pb.Currency) (*graph.Invoice, error) {
 
 	switch inv.GetType() {
@@ -2507,32 +2536,28 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 			}
 			cfg["auto_start"] = structpb.NewBoolValue(true)
 			instNew.Config = cfg
-			// Add balance to compensate instance first payment
-			acc, err := s.instances.GetInstanceOwner(ctx, i)
-			if err != nil {
-				return inv, err
-			}
-			cost, _, err := s.promocodes.GetDiscountPriceByInstance(instOld.Instance, true, true)
-			if err != nil {
-				return inv, fmt.Errorf("failed to get instance price: %w", err)
-			}
-			// Accounts without a currency are billed in the default one.
-			accCurr := acc.GetCurrency()
-			if accCurr == nil {
-				accCurr = defCurr
-			}
-			cost, err = s.currencies.Convert(ctx, defCurr, accCurr, cost)
-			if err != nil {
-				log.Error("Failed to convert cost", zap.Error(err))
-				return inv, fmt.Errorf("failed to convert cost: %w", err)
-			}
-			_, err = s.applyTransaction(ctx, -cost, acc.GetUuid(), accCurr, false, &applyTransactionMeta{
-				TransactionType: "transaction top-up",
-				InstanceUUID:    i,
-				Description:     fmt.Sprintf("Instance start balance credit (%s)", i),
-			})
-			if err != nil {
-				return inv, fmt.Errorf("failed to apply transaction: %w", err)
+
+			// The credit is spendable, so a second invoice can be paid with it
+			// before the driver writes the real period. Prepaid static drivers
+			// already skip a period whose last_monitoring is in the future, so
+			// the invoice itself opens that period and nothing is returned.
+			if instNew.GetData()[startPeriodGrantedKey].GetBoolValue() {
+				log.Info("Prepaid period already granted, skipping start balance credit")
+			} else {
+				credit, driverType, err := s.instanceStartCreditsBalance(ctx, instNew.Instance)
+				if err != nil {
+					log.Error("Failed to decide start payment", zap.Error(err))
+					return inv, err
+				}
+				if credit {
+					log.Info("Applying instance start balance credit", zap.String("driver", driverType))
+					if err := s.applyInstanceStartCredit(ctx, log, instOld.Instance, defCurr, i); err != nil {
+						return inv, err
+					}
+				} else {
+					log.Info("Granting prepaid period instead of start balance credit", zap.String("driver", driverType))
+					grantStartPeriod(instNew.Instance, time.Now().Unix())
+				}
 			}
 
 			// Update instance in the end due to publish operations inside
@@ -2600,6 +2625,14 @@ func (s *BillingServiceServer) executePostRefundActions(ctx context.Context, log
 
 	switch inv.GetType() {
 	case pb.ActionType_INSTANCE_START:
+		for _, i := range inv.GetInstances() {
+			if i == "" {
+				continue
+			}
+			if err := s.rewindGrantedStartPeriod(ctx, log, i); err != nil {
+				return inv, err
+			}
+		}
 		_z := 0
 		errs := &_z
 		m := &sync.Mutex{}
