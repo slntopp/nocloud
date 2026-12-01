@@ -22,6 +22,8 @@ type ShowcasesServer struct {
 	ns_ctrl graph.NamespacesController
 	ca      graph.CommonActionsController
 	db      driver.Database
+
+	beta *betaTestersCache
 }
 
 func NewShowcasesServer(log *zap.Logger, db driver.Database) *ShowcasesServer {
@@ -31,6 +33,7 @@ func NewShowcasesServer(log *zap.Logger, db driver.Database) *ShowcasesServer {
 		ns_ctrl: graph.NewNamespacesController(log, db),
 		ca:      graph.NewCommonActionsController(log, db),
 		db:      db,
+		beta:    &betaTestersCache{},
 	}
 }
 
@@ -91,7 +94,8 @@ func (s *ShowcasesServer) Get(ctx context.Context, req *sppb.GetRequest) (*sppb.
 	}
 
 	ns := driver.NewDocumentID(schema.NAMESPACES_COL, schema.ROOT_NAMESPACE_KEY)
-	if !showcase.GetPublic() && !s.ca.HasAccess(ctx, requester, ns, access.Level_ROOT) {
+	if !showcase.GetPublic() && !s.ca.HasAccess(ctx, requester, ns, access.Level_ROOT) &&
+		!(isBeta(showcase) && s.isBetaTester(ctx, requester)) {
 		return nil, status.Error(codes.PermissionDenied, "Not enough access rights to perform Get")
 	}
 
@@ -109,8 +113,9 @@ func (s *ShowcasesServer) List(ctx context.Context, req *sppb.ListRequest) (*spp
 
 	ns := driver.NewDocumentID(schema.NAMESPACES_COL, schema.ROOT_NAMESPACE_KEY)
 	isRoot := s.ca.HasAccess(ctx, requestor, ns, access.Level_ROOT)
+	isBetaTester := !isRoot && s.isBetaTester(ctx, requestor)
 
-	showcases, err := s.ctrl.List(ctx, requestor, isRoot, req)
+	showcases, err := s.ctrl.List(ctx, requestor, isRoot, isBetaTester, req)
 	if req.GetOmitPromos() {
 		for _, sc := range showcases {
 			for _, promo := range sc.GetPromo() {

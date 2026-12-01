@@ -22,6 +22,7 @@ import (
 	driverpb "github.com/slntopp/nocloud-proto/drivers/instance/vanilla"
 	healthpb "github.com/slntopp/nocloud-proto/health"
 	sppb "github.com/slntopp/nocloud-proto/services_providers"
+	settingspb "github.com/slntopp/nocloud-proto/settings"
 	"github.com/slntopp/nocloud/pkg/nocloud"
 	"github.com/slntopp/nocloud/pkg/nocloud/auth"
 	"github.com/slntopp/nocloud/pkg/nocloud/connectdb"
@@ -30,6 +31,7 @@ import (
 	"github.com/slntopp/nocloud/pkg/nocloud/schema"
 	sp "github.com/slntopp/nocloud/pkg/services_providers"
 	"github.com/slntopp/nocloud/pkg/showcase_categories"
+	sc "github.com/slntopp/nocloud/pkg/settings/client"
 	"github.com/slntopp/nocloud/pkg/showcases"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -38,6 +40,7 @@ import (
 	grpc_zap "github.com/grpc-ecosystem/go-grpc-middleware/logging/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 var (
@@ -52,6 +55,7 @@ var (
 	ext_servers  []string
 	SIGNING_KEY  []byte
 	rbmq         string
+	settingsHost string
 )
 
 func init() {
@@ -68,6 +72,7 @@ func init() {
 	viper.SetDefault("EXTENTION_SERVERS", "")
 	viper.SetDefault("SIGNING_KEY", "seeeecreet")
 	viper.SetDefault("RABBITMQ_CONN", "amqp://nocloud:secret@rabbitmq:5672/")
+	viper.SetDefault("SETTINGS_HOST", "settings:8000")
 
 	port = viper.GetString("PORT")
 
@@ -79,6 +84,7 @@ func init() {
 	ext_servers = viper.GetStringSlice("EXTENTION_SERVERS")
 	SIGNING_KEY = []byte(viper.GetString("SIGNING_KEY"))
 	rbmq = viper.GetString("RABBITMQ_CONN")
+	settingsHost = viper.GetString("SETTINGS_HOST")
 }
 
 func main() {
@@ -119,6 +125,20 @@ func main() {
 	log.Info("RabbitMQ connection established")
 
 	server := sp.NewServicesProviderServer(log, db, rabbitmq.NewRabbitMQConnection(conn), rdb)
+	log.Info("Dialing Settings Service", zap.String("url", settingsHost))
+	settingsConn, err := grpc.Dial(settingsHost, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatal("Failed to dial Settings Service", zap.Error(err))
+	}
+	defer settingsConn.Close()
+	settingsClient := settingspb.NewSettingsServiceClient(settingsConn)
+	settingsToken, err := auth.MakeToken(schema.ROOT_ACCOUNT_KEY)
+	if err != nil {
+		log.Fatal("Can't generate token", zap.Error(err))
+	}
+	// Showcases read the beta testers from the settings.
+	sc.Setup(log, metadata.AppendToOutgoingContext(context.Background(), "authorization", "bearer "+settingsToken), &settingsClient)
+
 	s_server := showcases.NewShowcasesServer(log, db)
 	scCatServer := showcase_categories.NewCategoriesServer(log, db)
 
