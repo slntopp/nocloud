@@ -12,7 +12,9 @@ import (
 type ShowcasesController interface {
 	Create(ctx context.Context, showcase *sppb.Showcase) (*sppb.Showcase, error)
 	Update(ctx context.Context, showcase *sppb.Showcase) (*sppb.Showcase, error)
-	List(ctx context.Context, requestor string, root bool, req *sppb.ListRequest) ([]*sppb.Showcase, error)
+	// List returns every showcase to root, and the public ones to anyone else, plus the beta ones
+	// (meta.beta) when beta is set: the requester is a beta tester.
+	List(ctx context.Context, requestor string, root bool, beta bool, req *sppb.ListRequest) ([]*sppb.Showcase, error)
 	Get(ctx context.Context, uuid string) (*sppb.Showcase, error)
 	Delete(ctx context.Context, uuid string) error
 }
@@ -70,7 +72,7 @@ FOR s IN @@showcases
 	RETURN s
 `
 
-func (ctrl *showcasesController) List(ctx context.Context, requestor string, root bool, req *sppb.ListRequest) ([]*sppb.Showcase, error) {
+func (ctrl *showcasesController) List(ctx context.Context, requestor string, root bool, beta bool, req *sppb.ListRequest) ([]*sppb.Showcase, error) {
 
 	vars := map[string]interface{}{
 		"@showcases": schema.SHOWCASES_COL,
@@ -98,14 +100,13 @@ func (ctrl *showcasesController) List(ctx context.Context, requestor string, roo
 		}
 	}
 
-	if requestor == "" {
-		filters += " FILTER s.public == @public"
-		vars["public"] = true
-	} else {
-		if !root {
+	if requestor == "" || !root {
+		if beta && requestor != "" {
+			filters += " FILTER s.public == @public || s.meta.beta == true"
+		} else {
 			filters += " FILTER s.public == @public"
-			vars["public"] = true
 		}
+		vars["public"] = true
 	}
 
 	query = fmt.Sprintf(listQuery, filters)

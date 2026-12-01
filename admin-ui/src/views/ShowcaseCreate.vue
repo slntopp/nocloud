@@ -27,6 +27,11 @@
         >
           <v-switch label="Is primary" v-model="showcase.primary" />
           <v-switch label="Enabled" v-model="showcase.public" />
+          <v-switch
+            label="Beta"
+            v-model="showcase.meta.beta"
+            title="Shown to the beta testers from the beta-testers setting while not enabled"
+          />
         </v-col>
         <v-col cols="3">
           <icons-autocomplete
@@ -184,6 +189,7 @@ const types = [
   "bots",
   "domains",
   "acronis",
+  "mondoo",
   "ssl",
   "b24-apps",
 ];
@@ -323,6 +329,7 @@ const save = async () => {
   try {
     const data = JSON.parse(JSON.stringify(showcase.value));
     data.meta.iconColor = data.meta.iconColor || undefined;
+    data.meta.beta = data.meta.beta || undefined;
     data.meta.ai_packages = isAiPackages.value;
     data.meta.landing = (isAiPackages.value && data.meta.landing) || undefined;
     data.items.pop();

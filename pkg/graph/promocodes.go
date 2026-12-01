@@ -750,7 +750,7 @@ func (c *promocodesController) getShowcasesPlansCached() map[string]map[string]s
 		return _showcasesPlans
 	}
 
-	scs, err := c.showcases.List(context.Background(), schema.ROOT_ACCOUNT_KEY, true, &sppb.ListRequest{})
+	scs, err := c.showcases.List(context.Background(), schema.ROOT_ACCOUNT_KEY, true, false, &sppb.ListRequest{})
 	if err != nil {
 		c.log.Named("getShowcasesPlansCached").Error("FATAL: failed to list showcases", zap.Error(err))
 		return _showcasesPlans

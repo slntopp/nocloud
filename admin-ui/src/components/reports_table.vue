@@ -51,8 +51,8 @@
         <v-chip
           class="mr-1"
           size="small"
-          v-for="{ value } in getItemMeta(item)"
-          :key="value"
+          v-for="{ key, value } in getItemMeta(item)"
+          :key="key"
         >
           {{ value }}
         </v-chip>
@@ -74,8 +74,9 @@
         </div>
       </template>
       <template v-slot:[`item.instance`]="{ value }">
+        <span v-if="!value">-</span>
         <router-link
-          v-if="!isInstancesLoading"
+          v-else-if="!isInstancesLoading"
           :to="{ name: 'Instance', params: { instanceId: value } }"
         >
           {{ getShortName(getInstance(value)?.title || value) }}
@@ -114,13 +115,13 @@
         </div>
       </template>
       <template v-slot:[`item.account`]="{ value }">
-        <router-link
-          v-if="!isAccountsLoading"
-          :to="{ name: 'Account', params: { accountId: value } }"
-        >
-          {{ getShortName(getAccount(value)?.title || value) }}
-        </router-link>
-        <account-grade v-if="!isAccountsLoading" :account="getAccount(value)" />
+        <span v-if="!value">-</span>
+        <template v-else-if="!isAccountsLoading">
+          <router-link :to="{ name: 'Account', params: { accountId: value } }">
+            {{ getShortName(getAccount(value)?.title || value) }}
+          </router-link>
+          <account-grade :account="getAccount(value)" />
+        </template>
         <v-skeleton-loader type="text" v-else />
       </template>
     </nocloud-table>
@@ -259,17 +260,62 @@ const getReportActions = (report) => {
   return actions;
 };
 
+/**
+ * The AI driver bills a request in one of three ways, none of which sets meta.transactionType
+ * unless the record went through instance billing:
+ * - instance mode: a record on the instance with resource AI-Provider-Fee and meta.model;
+ * - account mode: a transaction with meta.reason "AI provider usage", no instance or resource;
+ * - paid from an AI package: a zero transaction with meta.reason "AI package credit",
+ *   meta.credit and the package instance.
+ */
+const AI_RESOURCE = "AI-Provider-Fee";
+const AI_REASON_TITLES = {
+  "AI provider usage": "AI usage",
+  "AI package credit": "AI package credit",
+};
+
+const getAiType = (record) => {
+  if (AI_REASON_TITLES[record.meta?.reason]) {
+    return AI_REASON_TITLES[record.meta.reason];
+  }
+  return record.resource === AI_RESOURCE ? "AI usage" : null;
+};
+
+const getRecordItem = (record) => {
+  const item = record.product || record.resource;
+  const aiType = getAiType(record);
+  if (aiType) {
+    const name =
+      item || (aiType === "AI package credit" ? "AI package" : AI_RESOURCE);
+    const model = record.meta?.model;
+    return model ? `${name} (${model})` : name;
+  }
+  return item || record.meta?.description || "";
+};
+
+const getTypeTitle = (key) =>
+  transactionTypes.value.find((t) => t.key === key)?.title;
+
 const getReportType = (item) => {
   const { transactionType: type } = item.meta;
 
-  if (!type) {
-    return "Unknown";
+  if (type) {
+    return getTypeTitle(type) || type.charAt(0).toUpperCase() + type.slice(1);
   }
 
-  return (
-    transactionTypes.value.find((t) => t.key === type)?.title ||
-    type.charAt(0).toUpperCase() + type.slice(1)
-  );
+  const aiType = getAiType(item);
+  if (aiType) {
+    return aiType;
+  }
+
+  // a transaction created without a type: a negative cost tops the balance up
+  if (item.total > 0) {
+    return getTypeTitle("transaction top-up");
+  }
+  if (item.total < 0) {
+    return getTypeTitle("transaction payment");
+  }
+  return "Unknown";
 };
 
 const fetchReports = async () => {
@@ -295,7 +341,9 @@ const fetchReports = async () => {
         exec: r.exec,
         transactionUuid: r.meta?.transaction,
         currency: r.currency,
-        item: r.product || r.resource,
+        item: getRecordItem(r),
+        product: r.product,
+        resource: r.resource,
         uuid: r.uuid,
         instance: r.instance,
         account: r.account,
@@ -379,11 +427,21 @@ const getItemMeta = (item) => {
     "transactionType",
     "no_discount_price",
     "type",
+    // shown in the type and product columns, or as the instance
+    "reason",
+    "model",
+    "instance_uuid",
   ];
 
   ignoredKeys.forEach((key) => delete meta[key]);
 
-  return Object.keys(meta).map((key) => ({ key: key, value: meta[key] }));
+  return Object.keys(meta)
+    .filter((key) => meta[key] !== "" && meta[key] !== null && meta[key] !== undefined)
+    .map((key) => ({
+      key: key,
+      value:
+        typeof meta[key] === "object" ? JSON.stringify(meta[key]) : meta[key],
+    }));
 };
 
 const callAction = async (report, action) => {
