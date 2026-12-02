@@ -26,7 +26,7 @@
             label="Scan every"
             placeholder="24h"
             persistent-placeholder
-            hint="At least 1h"
+            hint="24h or longer; scans run daily at the most"
             persistent-hint
             :model-value="meta.schedule"
             @change="set('schedule', $event.target.value.trim() || undefined)"
