@@ -63,6 +63,12 @@
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div class="finding__text" v-html="renderMarkdown(details.remediation)" />
         </template>
+        <div v-else-if="details.details_loading" class="text-disabled mb-3">
+          Loading the details from Mondoo...
+        </div>
+        <div v-else-if="details.details_error" class="text-disabled mb-3">
+          The details could not be loaded: {{ details.details_error }}
+        </div>
         <div v-else-if="!details.ansible_fix" class="text-disabled mb-3">
           Mondoo provides no remediation steps for this finding.
         </div>
@@ -118,7 +124,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import api from "@/api";
 import { renderMarkdown } from "./markdown";
 import MondooLoginForm, { emptyLogin, loginParams } from "./loginForm.vue";
@@ -181,7 +187,13 @@ const shortDate = (value) => {
   return !value || isNaN(date) ? "-" : date.toLocaleDateString();
 };
 
-onMounted(async () => {
+// The driver reads a finding's documentation, fix and packages from Mondoo
+// the first time somebody opens it. When that takes long the answer says so
+// (details_loading), and is asked for again.
+let retryTimer = null;
+let retries = 0;
+
+async function load() {
   try {
     const response = await api.instances.action({
       uuid: props.uuid,
@@ -194,13 +206,19 @@ onMounted(async () => {
       },
     });
     details.value = response?.meta ?? {};
+    if (details.value.details_loading && retries++ < 12) {
+      retryTimer = setTimeout(load, 5000);
+    }
   } catch (err) {
     error.value =
       err?.response?.data?.message ?? err?.message ?? "Failed to load the finding";
   } finally {
     loading.value = false;
   }
-});
+}
+
+onMounted(load);
+onBeforeUnmount(() => clearTimeout(retryTimer));
 </script>
 
 <script>
