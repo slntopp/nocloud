@@ -61,3 +61,60 @@ func TestAITrialPlan(t *testing.T) {
 		t.Fatal("a plain suspend override is not a trial plan")
 	}
 }
+
+func withProduct(event *pb.Event, product string) *pb.Event {
+	if event.Data == nil {
+		event.Data = map[string]*structpb.Value{}
+	}
+	event.Data["product"] = structpb.NewStringValue(product)
+	return event
+}
+
+func TestPaidPackageKeepsOrdinaryLetters(t *testing.T) {
+	now := time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC)
+	suspend := withProduct(&pb.Event{Key: "instance_suspended"}, "start-individ")
+	got, err := applyPlanOverrides(suspend, trialPlan(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetKey() != "instance_suspended" {
+		t.Fatalf("suspend key %q", got.GetKey())
+	}
+
+	warn := withProduct(expiry(7, now.Add(7*24*time.Hour)), "start-individ")
+	got, err = applyPlanOverrides(warn, trialPlan(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetKey() != "expiry_notification" {
+		t.Fatalf("expiry key %q", got.GetKey())
+	}
+}
+
+func TestTrialProductUsesTrialLetters(t *testing.T) {
+	now := time.Date(2026, 11, 28, 11, 0, 0, 0, time.UTC)
+	for _, product := range []string{"trial", "start-team2-trial", "optima-trial"} {
+		suspend := withProduct(&pb.Event{Key: "instance_suspended"}, product)
+		got, err := applyPlanOverrides(suspend, trialPlan(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetKey() != aiTrialSuspendedKey {
+			t.Fatalf("%s suspend key %q", product, got.GetKey())
+		}
+
+		warn := withProduct(expiry(1, now.Add(20*time.Hour)), product)
+		got, err = applyPlanOverrides(warn, trialPlan(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetKey() != aiTrialExpiringKey {
+			t.Fatalf("%s expiry key %q", product, got.GetKey())
+		}
+
+		wider := withProduct(expiry(7, now.Add(7*24*time.Hour)), product)
+		if _, err = applyPlanOverrides(wider, trialPlan(), now); !errors.Is(err, errEventCancelled) {
+			t.Fatalf("%s wider window: %v", product, err)
+		}
+	}
+}
