@@ -93,6 +93,17 @@
             </v-card-actions>
           </v-card>
         </v-dialog>
+        <v-chip v-if="reading" size="small" color="primary" variant="outlined">
+          <v-progress-circular indeterminate size="12" width="2" class="mr-2" />
+          reading new findings
+        </v-chip>
+        <v-tooltip v-else-if="staleAssets" location="top" max-width="360" :text="staleHint">
+          <template #activator="{ props: tip }">
+            <v-chip v-bind="tip" size="small" color="warning" variant="outlined">
+              {{ staleAssets }} {{ staleAssets === 1 ? "host" : "hosts" }} not up to date
+            </v-chip>
+          </template>
+        </v-tooltip>
         <v-tooltip v-if="fix.status" location="top" :text="fix.error || fix.title">
           <template #activator="{ props: tip }">
             <v-chip v-bind="tip" size="small" variant="outlined" :color="fixColor">
@@ -361,17 +372,49 @@ async function load() {
   }
 }
 
-async function loadCounts() {
+// What a scan changed in a host's findings the driver reads when somebody
+// looks, and lets a view wait a few seconds for it. A read that takes longer
+// goes on behind the answer, which says so (refreshing): ask again until it is
+// through, then show what it brought. Hosts it could not read this time
+// (request ceiling, a failed read) are counted in stale_assets.
+const reading = ref(false);
+const staleAssets = computed(() => +liveSummary.value?.stale_assets || 0);
+const staleHint =
+  "Mondoo has newer findings for these hosts than the ones shown. " +
+  "They are read when the instance is opened, as far as the driver's request ceiling allows. " +
+  "Refresh in a few minutes.";
+// An ask waits up to 10 seconds in the driver, so this is a few minutes.
+const maxAsks = 12;
+let asks = 0;
+let askTimer;
+let unmounted = false;
+
+async function loadCounts(again = false) {
+  clearTimeout(askTimer);
+  if (!again) asks = 0;
+  // Until the driver answers, the copy in instance data tells whether it has
+  // anything to read.
+  if (!liveSummary.value) reading.value = +data.value.summary?.stale_assets > 0;
   // Totals for the toggle, without waiting for a tab switch.
   try {
     const [a, live] = await Promise.all([
       invoke("assets", { limit: 1 }),
       invoke("summary"),
     ]);
+    if (unmounted) return;
     liveSummary.value = live;
     assets.total = +a.total || 0;
+    reading.value = !!live.refreshing && ++asks < maxAsks;
+    clearTimeout(askTimer);
+    if (reading.value) {
+      askTimer = setTimeout(() => loadCounts(true), 2000);
+    } else if (again) {
+      load();
+      refreshKey.value++;
+    }
   } catch {
     // The tables' own loads report errors.
+    reading.value = false;
   }
 }
 
@@ -422,7 +465,11 @@ function watchFix() {
     }
   }, 5000);
 }
-onBeforeUnmount(() => clearInterval(fixTimer));
+onBeforeUnmount(() => {
+  unmounted = true;
+  clearInterval(fixTimer);
+  clearTimeout(askTimer);
+});
 
 function filterRating(rating) {
   tab.value = "findings";
