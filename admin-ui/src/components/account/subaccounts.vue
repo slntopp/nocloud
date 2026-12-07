@@ -76,7 +76,7 @@
     </div>
 
     <accounts-table
-      v-if="account.subaccounts.length"
+      :key="tableKey"
       table-name="account-subaccounts"
       no-search
       :custom-filter="customFilter"
@@ -114,9 +114,14 @@ const rules = ref({
   ],
 });
 
+// The subaccounts are the accounts this one owns (their account_owner), not the uuids kept in its
+// own subaccounts list: only accounts created through Create are added to that list.
 const customFilter = computed(() => ({
-  uuid: account.value.subaccounts || [],
+  account_owner: [account.value.uuid],
 }));
+
+// the filter stays the same when a subaccount is created: remount the table to list it
+const tableKey = ref(0);
 
 const namespace = ref(null);
 
@@ -158,6 +163,7 @@ const createAccount = async () => {
     });
     setDefaultAccount();
     createMenuVisible.value = false;
+    tableKey.value++;
     store.dispatch("accounts/fetchById", account.value.uuid);
   } catch {
     store.commit("snackbar/showSnackbarError", {

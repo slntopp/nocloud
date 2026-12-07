@@ -139,19 +139,43 @@
       </v-col>
 
       <v-col
-        lg="2"
+        lg="3"
         md="4"
         sm="6"
         cols="12"
         class="d-flex justify-start align-center"
       >
-        <span class="mr-2"> Phone verified </span>
+        <span class="mr-2 text-no-wrap"> Phone verified </span>
         <v-switch
           v-model="phoneVerified"
-          :label="phoneVerified ? 'Verified' : 'Not verified'"
+          class="flex-grow-0"
           hide-details
           @update:model-value="onPhoneVerifiedChange"
-        />
+        >
+          <template v-slot:label>
+            <span class="text-no-wrap">
+              {{ phoneVerified ? "Verified" : "Not verified" }}
+            </span>
+          </template>
+        </v-switch>
+      </v-col>
+
+      <v-col v-if="account.accountOwner" lg="2" md="4" sm="6" cols="12">
+        <v-text-field
+          readonly
+          :model-value="owners[account.accountOwner]?.title || account.accountOwner"
+          label="Main account"
+          hint="This account is a subaccount of it"
+        >
+          <template v-slot:append-inner>
+            <router-link
+              :to="{ name: 'Account', params: { accountId: account.accountOwner } }"
+              title="Open the main account"
+            >
+              <v-icon>mdi-open-in-new</v-icon>
+            </router-link>
+          </template>
+        </v-text-field>
       </v-col>
     </v-row>
 
@@ -303,12 +327,21 @@ import { useStore } from "@/store";
 import { useRouter } from "vue-router";
 import AdminNotesPinned from "@/components/adminNotesPinned.vue";
 import AccountGrade from "@/components/ui/accountGrade.vue";
+import useEntityMap from "@/hooks/useEntityMap";
 
 const props = defineProps(["account"]);
 const { account } = toRefs(props);
 
 const store = useStore();
 const router = useRouter();
+
+// the main account of a subaccount, to name it in the card
+const { map: owners, load: loadOwners } = useEntityMap("accounts");
+watch(
+  () => account.value.accountOwner,
+  (owner) => owner && loadOwners([owner]),
+  { immediate: true },
+);
 
 const newKey = ref({ title: "", value: "" });
 const headers = ref([
