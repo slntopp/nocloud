@@ -261,32 +261,37 @@ const getReportActions = (report) => {
 };
 
 /**
- * The AI driver bills a request in one of three ways, none of which sets meta.transactionType
- * unless the record went through instance billing:
- * - instance mode: a record on the instance with resource AI-Provider-Fee and meta.model;
- * - account mode: a transaction with meta.reason "AI provider usage", no instance or resource;
- * - paid from an AI package: a zero transaction with meta.reason "AI package credit",
- *   meta.credit and the package instance.
+ * How the AI driver billed a request, from what it writes:
+ * - instance: made with an AI instance's token, a record on the instance with resource
+ *   AI-Provider-Fee (and transactionType system, as instance billing sets it);
+ * - key: made with an account's API key, meta.reason "AI provider usage" and meta.key;
+ * - account: made signed in as the account (a chat), meta.reason "AI provider usage", no key;
+ * - package: paid from an AI package, meta.reason "AI package credit" and meta.credit.
  */
 const AI_RESOURCE = "AI-Provider-Fee";
-const AI_REASON_TITLES = {
-  "AI provider usage": "AI usage",
-  "AI package credit": "AI package credit",
+const AI_CHANNEL_TITLES = {
+  instance: "AI usage (instance token)",
+  key: "AI usage (API key)",
+  account: "AI usage (account)",
+  package: "AI package credit",
 };
 
-const getAiType = (record) => {
-  if (AI_REASON_TITLES[record.meta?.reason]) {
-    return AI_REASON_TITLES[record.meta.reason];
+const getAiChannel = (record) => {
+  const { reason, key } = record.meta || {};
+  if (reason === "AI package credit") {
+    return "package";
   }
-  return record.resource === AI_RESOURCE ? "AI usage" : null;
+  if (reason === "AI provider usage") {
+    return key ? "key" : "account";
+  }
+  return record.resource === AI_RESOURCE ? "instance" : null;
 };
 
 const getRecordItem = (record) => {
   const item = record.product || record.resource;
-  const aiType = getAiType(record);
-  if (aiType) {
-    const name =
-      item || (aiType === "AI package credit" ? "AI package" : AI_RESOURCE);
+  const channel = getAiChannel(record);
+  if (channel) {
+    const name = item || (channel === "package" ? "AI package" : AI_RESOURCE);
     const model = record.meta?.model;
     return model ? `${name} (${model})` : name;
   }
@@ -297,15 +302,15 @@ const getTypeTitle = (key) =>
   transactionTypes.value.find((t) => t.key === key)?.title;
 
 const getReportType = (item) => {
+  const channel = getAiChannel(item);
+  if (channel) {
+    return AI_CHANNEL_TITLES[channel];
+  }
+
   const { transactionType: type } = item.meta;
 
   if (type) {
     return getTypeTitle(type) || type.charAt(0).toUpperCase() + type.slice(1);
-  }
-
-  const aiType = getAiType(item);
-  if (aiType) {
-    return aiType;
   }
 
   // a transaction created without a type: a negative cost tops the balance up
@@ -435,12 +440,31 @@ const getItemMeta = (item) => {
 
   ignoredKeys.forEach((key) => delete meta[key]);
 
+  if (getAiChannel(item)) {
+    // the AI driver's own name, the same on all its records
+    delete meta.service;
+    // who made the request: worth a chip only when a sub-account spent on its owner
+    if (meta.user === item.account) {
+      delete meta.user;
+    }
+  }
+
+  const labels = {
+    key: () => `API key ${meta.key}`,
+    agent: () => `agent ${meta.agent}`,
+    user: () =>
+      `by ${getShortName(getAccount(meta.user)?.title || meta.user)}`,
+  };
+
   return Object.keys(meta)
     .filter((key) => meta[key] !== "" && meta[key] !== null && meta[key] !== undefined)
     .map((key) => ({
       key: key,
-      value:
-        typeof meta[key] === "object" ? JSON.stringify(meta[key]) : meta[key],
+      value: labels[key]
+        ? labels[key]()
+        : typeof meta[key] === "object"
+        ? JSON.stringify(meta[key])
+        : meta[key],
     }));
 };
 
@@ -505,7 +529,11 @@ watch(filters, fetchReportsDebounced, { deep: true });
 watch(options, fetchReportsDebounced);
 
 watch(reports, () => {
-  loadAccounts(reports.value.map(({ account }) => account));
+  loadAccounts([
+    ...reports.value.map(({ account }) => account),
+    // sub-accounts that spent on AI as their owner
+    ...reports.value.map(({ meta }) => meta?.user).filter(Boolean),
+  ]);
 
   loadInstances(reports.value.map(({ instance }) => instance));
 });
