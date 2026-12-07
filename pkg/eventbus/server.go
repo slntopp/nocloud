@@ -3,6 +3,7 @@ package eventbus
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,23 +116,58 @@ func (s *EventBusServer) HandleEventOverride(log *zap.Logger, event *pb.Event, i
 
 	log.Debug("Custom events", zap.Any("events", customEvents))
 
-	for _, ce := range customEvents {
-		if ce.Override == event.Key {
-			if ce.Key == "-" {
-				return nil, errEventCancelled
-			}
-			log.Debug("Event override", zap.Any("old_key", event.Key), zap.Any("new_key", ce.Key))
-			event.Key = ce.Key
-			return event, nil
+	before := event.GetKey()
+	updated, err := applyPlanOverrides(event, customEvents, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if updated.GetKey() != before {
+		log.Debug("Event override", zap.String("old_key", before), zap.String("new_key", updated.GetKey()))
+	} else {
+		log.Debug("No override")
+	}
+	return updated, nil
+}
+
+func applyPlanOverrides(event *pb.Event, events []*bpb.CustomEvent, now time.Time) (*pb.Event, error) {
+	trial := aiTrialProduct(eventProduct(event))
+	for _, ce := range events {
+		if ce.GetOverride() != event.GetKey() {
+			continue
+		}
+		if ce.GetKey() == "-" {
+			return nil, errEventCancelled
+		}
+		if ce.GetKey() == aiTrialSuspendedKey && !trial {
+			continue
+		}
+		event.Key = ce.GetKey()
+		return event, nil
+	}
+	if event.GetKey() == "expiry_notification" && aiTrialPlan(events) && trial {
+		return rewriteAITrialExpiry(event, now)
+	}
+	return event, nil
+}
+
+func eventProduct(event *pb.Event) string {
+	if event.GetData() == nil {
+		return ""
+	}
+	product := event.GetData()["product"]
+	if product == nil {
+		return ""
+	}
+	return product.GetStringValue()
+}
+
+func aiTrialProduct(product string) bool {
+	for _, part := range strings.Split(product, "-") {
+		if strings.EqualFold(part, "trial") {
+			return true
 		}
 	}
-
-	if event.GetKey() == "expiry_notification" && aiTrialPlan(customEvents) {
-		return rewriteAITrialExpiry(event, time.Now())
-	}
-
-	log.Debug("No override")
-	return event, nil
+	return false
 }
 
 func aiTrialPlan(events []*bpb.CustomEvent) bool {
