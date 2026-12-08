@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	gproto "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type ServicesServer struct {
@@ -149,11 +152,60 @@ func (s *ServicesServer) CheckRequestorStatus(ctx context.Context, id driver.Doc
 	return isSuspended
 }
 
+// DoTestServiceConfig tests every group of the service.
 func (s *ServicesServer) DoTestServiceConfig(ctx context.Context, log *zap.Logger, service *pb.Service) (*pb.TestConfigResponse, error) {
+	test, err := s.testGroups(ctx, log, service.GetInstancesGroups())
+	if err != nil {
+		return nil, err
+	}
+	return test.response, nil
+}
+
+// driverTestTimeout is how long a driver may take to test one group. A driver that stays silent
+// longer counts as not answering.
+var driverTestTimeout = 30 * time.Second
+
+// configTest is the outcome of testing instances groups.
+type configTest struct {
+	response *pb.TestConfigResponse
+	// driversDown has the types of the tested groups whose driver did not answer. Each of them
+	// added exactly one entry to response.Errors.
+	driversDown []string
+}
+
+// err is what Create and Update answer when the test did not pass. Config that a check or a driver
+// refused is InvalidArgument. When the only thing wrong is a driver that did not answer, the config
+// is unverified rather than wrong, and the answer is Unavailable, so a client can tell "fix the
+// order" from "try again later". Both are connect errors: connect sends any other error as Unknown.
+func (t *configTest) err() error {
+	if t.response.GetResult() {
+		return nil
+	}
+	if len(t.driversDown) > 0 && len(t.response.GetErrors()) == len(t.driversDown) {
+		return connect.NewError(connect.CodeUnavailable,
+			fmt.Errorf("%s is temporarily unavailable, try again later", strings.Join(t.driversDown, ", ")))
+	}
+	return connect.NewError(connect.CodeInvalidArgument,
+		fmt.Errorf("Config didn't pass test. Errors: %v", t.response.GetErrors()))
+}
+
+// driverDown tells a driver that did not answer (stopped, unreachable, too slow) from one that
+// answered with an error of its own.
+func driverDown(err error) bool {
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// testGroups runs the billing plan checks and the driver's config test for each of the groups.
+func (s *ServicesServer) testGroups(ctx context.Context, log *zap.Logger, groups []*proto.InstancesGroup) (*configTest, error) {
 	requestor := ctx.Value(nocloud.NoCloudAccount).(string)
 	log.Debug("Requestor", zap.String("id", requestor))
 
 	response := &pb.TestConfigResponse{Result: true, Errors: make([]*pb.TestConfigError, 0)}
+	test := &configTest{response: response}
 
 	var ibps InstanceBillingPlanSettings
 	err := sc.Fetch(IBPSKey, &ibps, defaultBillingPlanSettings)
@@ -163,12 +215,10 @@ func (s *ServicesServer) DoTestServiceConfig(ctx context.Context, log *zap.Logge
 	}
 	log.Debug("Instance billing plan settings", zap.Any("settings", ibps))
 
-	groups := service.GetInstancesGroups()
-
 	bp_cache := make(map[string]*bpb.Plan)
 
 	log.Debug("Init validation", zap.Int("amount", len(groups)))
-	for _, group := range service.GetInstancesGroups() {
+	for _, group := range groups {
 		log.Debug("Validating Instances Group", zap.Any("group", group))
 		groupType := group.GetType()
 
@@ -277,10 +327,22 @@ func (s *ServicesServer) DoTestServiceConfig(ctx context.Context, log *zap.Logge
 			response.Errors = append(response.Errors, &config_err)
 			continue
 		}
-		res, err := client.TestInstancesGroupConfig(ctx, &proto.TestInstancesGroupConfigRequest{
+		testCtx, cancel := context.WithTimeout(ctx, driverTestTimeout)
+		res, err := client.TestInstancesGroupConfig(testCtx, &proto.TestInstancesGroupConfigRequest{
 			Group: group,
 			Sp:    sp.ServicesProvider,
 		})
+		cancel()
+		if err != nil && driverDown(err) {
+			// The transport error names internal hosts: it goes to the log, not to the client
+			log.Error("Driver did not answer the config test", zap.String("type", groupType),
+				zap.String("group", group.GetUuid()), zap.Error(err))
+			response.Result = false
+			config_err.Error = fmt.Sprintf("Driver of type '%s' is not available", groupType)
+			response.Errors = append(response.Errors, &config_err)
+			test.driversDown = append(test.driversDown, groupType)
+			continue
+		}
 		if err != nil {
 			log.Error("Test ig config err", zap.String("any", err.Error()))
 			response.Result = false
@@ -305,7 +367,7 @@ func (s *ServicesServer) DoTestServiceConfig(ctx context.Context, log *zap.Logge
 		log.Debug("Validated Instances Group", zap.String("group", group.Title))
 	}
 
-	return response, nil
+	return test, nil
 }
 
 func (s *ServicesServer) TestConfig(ctx context.Context, _request *connect.Request[pb.CreateRequest]) (*connect.Response[pb.TestConfigResponse], error) {
@@ -361,11 +423,11 @@ func (s *ServicesServer) Create(ctx context.Context, _request *connect.Request[p
 		return nil, err
 	}
 
-	testResult, err := s.DoTestServiceConfig(ctx, log, service)
+	test, err := s.testGroups(ctx, log, service.GetInstancesGroups())
 	if err != nil {
 		return nil, err
-	} else if !testResult.Result {
-		return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("Config didn't pass test. Errors: %v", testResult.Errors))
+	} else if err := test.err(); err != nil {
+		return nil, err
 	}
 
 	doc, err := s.ctrl.Create(ctx, service)
@@ -428,14 +490,6 @@ func (s *ServicesServer) Update(ctx context.Context, _service *connect.Request[p
 	service := _service.Msg
 	log.Debug("Request received", zap.Any("service", service))
 
-	testResult, err := s.DoTestServiceConfig(ctx, log, service)
-
-	if err != nil {
-		return nil, err
-	} else if !testResult.Result {
-		return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("Config didn't pass test. Errors: %v", testResult.Errors))
-	}
-
 	requestor := ctx.Value(nocloud.NoCloudAccount).(string)
 	log.Debug("Requestor", zap.String("id", requestor))
 
@@ -460,6 +514,18 @@ func (s *ServicesServer) Update(ctx context.Context, _service *connect.Request[p
 		return nil, status.Error(codes.NotFound, "Service not found")
 	}
 	if err := s.keepProviderOwnedData(ctx, log, requestor, service, stored); err != nil {
+		return nil, err
+	}
+
+	// The client sends the whole service, because groups left out are deleted. Only the groups this
+	// request adds or changes are tested: the others were tested when they were written, and the
+	// state of their drivers must not decide whether another group can be saved.
+	changed := changedGroups(service, stored)
+	log.Debug("Groups to test", zap.Int("changed", len(changed)), zap.Int("sent", len(service.GetInstancesGroups())))
+	test, err := s.testGroups(ctx, log, changed)
+	if err != nil {
+		return nil, err
+	} else if err := test.err(); err != nil {
 		return nil, err
 	}
 
@@ -521,6 +587,101 @@ func (s *ServicesServer) keepProviderOwnedData(ctx context.Context, log *zap.Log
 		}
 	}
 	return nil
+}
+
+// changedGroups returns the groups of an Update request that are not stored yet or differ from
+// their stored version.
+func changedGroups(service, stored *pb.Service) []*proto.InstancesGroup {
+	storedGroups := make(map[string]*proto.InstancesGroup)
+	for _, group := range stored.GetInstancesGroups() {
+		storedGroups[group.GetUuid()] = group
+	}
+
+	changed := make([]*proto.InstancesGroup, 0)
+	for _, group := range service.GetInstancesGroups() {
+		storedGroup, isStored := storedGroups[group.GetUuid()]
+		if !isStored || !sameGroup(group, storedGroup) {
+			changed = append(changed, group)
+		}
+	}
+	return changed
+}
+
+// sameGroup reports whether writing group over stored would leave the group and its instances as
+// they are. It compares what a client can set and ignores what the write ignores or the server
+// owns. Anything it is not sure about counts as a change, which only means the group is tested.
+func sameGroup(group, stored *proto.InstancesGroup) bool {
+	// sp is not compared: it is set when the group is created and an update never moves it
+	if group.GetType() != stored.GetType() || group.GetTitle() != stored.GetTitle() ||
+		!sameValues(group.GetConfig(), stored.GetConfig()) ||
+		!sameValues(group.GetResources(), stored.GetResources()) {
+		return false
+	}
+
+	storedInstances := make(map[string]*proto.Instance)
+	for _, inst := range stored.GetInstances() {
+		storedInstances[inst.GetUuid()] = inst
+	}
+	sent := make(map[string]bool)
+	for _, inst := range group.GetInstances() {
+		storedInst, isStored := storedInstances[inst.GetUuid()]
+		if !isStored {
+			return false
+		}
+		sent[inst.GetUuid()] = true
+		// The write leaves a deleted instance alone, whatever the request has for it
+		if storedInst.GetStatus() == statuspb.NoCloudStatus_DEL {
+			continue
+		}
+		if !gproto.Equal(comparableInstance(inst, storedInst), comparableInstance(storedInst, nil)) {
+			return false
+		}
+	}
+	// An instance left out of the request is deleted, unless it already is
+	for uuid, inst := range storedInstances {
+		if !sent[uuid] && inst.GetStatus() != statuspb.NoCloudStatus_DEL {
+			return false
+		}
+	}
+	return true
+}
+
+func sameValues(a, b map[string]*structpb.Value) bool {
+	return gproto.Equal(&structpb.Struct{Fields: a}, &structpb.Struct{Fields: b})
+}
+
+// comparableInstance returns a copy of inst without the fields the server sets or computes itself,
+// and with the billing plan cut down to its uuid, which is all a client has to send. A product
+// left out of the request keeps its stored value, so it is taken from stored. A plan left out is
+// a change: the write removes it.
+func comparableInstance(inst, stored *proto.Instance) *proto.Instance {
+	c := gproto.Clone(inst).(*proto.Instance)
+	c.Status = statuspb.NoCloudStatus_UNSPECIFIED
+	c.State = nil
+	c.Hash = ""
+	c.Access = nil
+	c.Period = nil
+	c.Estimate = 0
+
+	plan := c.GetBillingPlan().GetUuid()
+	c.BillingPlan = nil
+	if plan != "" {
+		c.BillingPlan = &bpb.Plan{Uuid: plan}
+	}
+
+	product := stored.GetProduct()
+	if c.Product != nil {
+		product = c.GetProduct()
+	}
+	c.Product = nil
+	if product != "" {
+		c.Product = &product
+	}
+
+	if c.Meta != nil && gproto.Size(c.Meta) == 0 {
+		c.Meta = nil
+	}
+	return c
 }
 
 func (s *ServicesServer) Up(ctx context.Context, _request *connect.Request[pb.UpRequest]) (*connect.Response[pb.UpResponse], error) {

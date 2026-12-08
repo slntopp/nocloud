@@ -2582,6 +2582,9 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 		for _, i := range inv.GetInstances() {
 			id := i
 			g.Go(func() error {
+				if s.renewalAlreadyApplied(ctx, log, inv, id) {
+					return nil
+				}
 				if err := s.instanceCommandsPub(&epb.Event{
 					Uuid: id,
 					Key:  services_registry.CommandInstanceInvoke,
@@ -2605,6 +2608,35 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 	}
 
 	return inv, nil
+}
+
+func (s *BillingServiceServer) renewalAlreadyApplied(ctx context.Context, log *zap.Logger, inv *graph.Invoice, instanceID string) bool {
+	billed := billedRenewalExpiration(inv, instanceID)
+	if billed <= 0 {
+		return false
+	}
+	inst, err := s.instances.GetWithAccess(ctx, driver.NewDocumentID(schema.ACCOUNTS_COL, schema.ROOT_ACCOUNT_KEY), instanceID)
+	if err != nil || inst.Instance == nil {
+		log.Warn("Could not compare service expiration, renewing anyway", zap.String("instance", instanceID), zap.Error(err))
+		return false
+	}
+	if !serviceExpirationAhead(inst.Instance, billed) {
+		return false
+	}
+	log.Info("Service is already renewed past this invoice, not extending it again",
+		zap.String("instance", instanceID), zap.Int64("invoice_expiration", billed))
+	return true
+}
+
+func billedRenewalExpiration(inv *graph.Invoice, instanceID string) int64 {
+	if inv == nil {
+		return 0
+	}
+	b := inv.BillingData()
+	if b == nil || b.RenewalData == nil {
+		return 0
+	}
+	return b.RenewalData[instanceID].ExpirationTs
 }
 
 func (s *BillingServiceServer) executePostRefundActions(ctx context.Context, log *zap.Logger, inv *graph.Invoice) (*graph.Invoice, error) {

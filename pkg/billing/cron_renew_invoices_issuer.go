@@ -1,10 +1,13 @@
 package billing
 
 import (
-	"connectrpc.com/connect"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
+
+	"connectrpc.com/connect"
 	"github.com/arangodb/go-driver"
 	pb "github.com/slntopp/nocloud-proto/billing"
 	dpb "github.com/slntopp/nocloud-proto/drivers/instance/vanilla"
@@ -13,12 +16,11 @@ import (
 	"github.com/slntopp/nocloud-proto/states"
 	"github.com/slntopp/nocloud-proto/statuses"
 	"github.com/slntopp/nocloud/pkg/graph"
+	"github.com/slntopp/nocloud/pkg/nocloud/periods"
 	"github.com/slntopp/nocloud/pkg/nocloud/schema"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
-	"slices"
-	"time"
 )
 
 type accountPool struct {
@@ -250,33 +252,20 @@ func (s *BillingServiceServer) processAccountRenewalInvoices(ctx context.Context
 		}
 
 		var forcedDate *int64
+		var started int64
 		if inst.Meta != nil {
 			forcedDate = inst.Meta.NextForcedRenewInvoice
+			started = inst.Meta.Started
 		}
 
-		if !isExp(time.Now().Unix(), expires, period, forcedDate) {
-			continue
-		}
-
-		// Find at least 1 invoice with billing data on the same timestamp
-		found := false
-		invoices := filterInvoices(data.Invoices)
-		for _, inv := range invoices {
-			bData := inv.BillingData()
-			if bData != nil && bData.RenewalData != nil {
-				if val, ok := bData.RenewalData[inst.GetUuid()]; ok && val.ExpirationTs == expires {
-					found = true
-					break
-				}
-			}
-		}
-		if found {
+		billAt, ok := nextRenewalBillDate(filterInvoices(data.Invoices), inst.GetUuid(), expires, period, started, time.Now().Unix(), isExp, forcedDate)
+		if !ok {
 			continue
 		}
 
 		expData = append(expData, &instanceExpData{
 			Instance: inst,
-			ExpireAt: expires,
+			ExpireAt: billAt,
 			Period:   period,
 		})
 	}
@@ -473,6 +462,98 @@ func (s *BillingServiceServer) createRenewalInvoice(ctx context.Context, log *za
 
 	delaySeconds(601)
 	return nil
+}
+
+func nextRenewalBillDate(invoices []*graph.Invoice, instance string, expires, period, started, now int64, isExp func(now, expiringAt, period int64, forcedDate *int64) bool, forcedDate *int64) (int64, bool) {
+	var latest int64
+	for _, ts := range renewalExpirations(invoices, instance) {
+		if ts > latest {
+			latest = ts
+		}
+	}
+
+	bill := expires
+	if latest > 0 && latest < expires {
+		bill = advanceRenewalExpiration(latest, period, started)
+		if bill > expires {
+			bill = expires
+		}
+	}
+	if bill <= 0 || !isExp(now, bill, period, forcedDate) {
+		return 0, false
+	}
+	for _, ts := range renewalExpirations(invoices, instance) {
+		if ts == bill {
+			return 0, false
+		}
+	}
+	return bill, true
+}
+
+func renewalExpirations(invoices []*graph.Invoice, instance string) []int64 {
+	var out []int64
+	for _, inv := range invoices {
+		if inv == nil {
+			continue
+		}
+		bData := inv.BillingData()
+		if bData == nil || bData.RenewalData == nil {
+			continue
+		}
+		if val, ok := bData.RenewalData[instance]; ok && val.ExpirationTs > 0 {
+			out = append(out, val.ExpirationTs)
+		}
+	}
+	return out
+}
+
+// serviceExpirationAhead reports that the provider expiration is already
+// later than the period an invoice is charging for.
+func serviceExpirationAhead(inst *ipb.Instance, billedExpiration int64) bool {
+	if inst == nil || billedExpiration <= 0 {
+		return false
+	}
+	return prepaidExpiration(inst) > billedExpiration
+}
+
+func prepaidExpiration(inst *ipb.Instance) int64 {
+	data := inst.GetData()
+	if data == nil {
+		return 0
+	}
+	if v, ok := numberDataField(data, "expiration"); ok {
+		return v
+	}
+	if v, ok := numberDataField(data, "last_monitoring"); ok {
+		return v
+	}
+	return 0
+}
+
+func numberDataField(data map[string]*structpb.Value, key string) (int64, bool) {
+	v, ok := data[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	n := v.GetNumberValue()
+	if n <= 0 {
+		return 0, false
+	}
+	return int64(n), true
+}
+
+func advanceRenewalExpiration(prev, period, started int64) int64 {
+	if period == billingMonthSecs {
+		anchor := started
+		if anchor <= 0 {
+			anchor = prev
+		}
+		return periods.GetNextDate(prev, periods.BillingMonth, anchor)
+	}
+	if period <= 0 {
+		return prev
+	}
+	return prev + period
 }
 
 func filterInvoices(invoices []*graph.Invoice) []*graph.Invoice {
