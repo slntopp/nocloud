@@ -14,16 +14,28 @@
   >
     <template v-slot:[`item.title`]="{ item }">
       <div class="d-flex justify-space-between">
-        <router-link
-          :to="{ name: 'Account', params: { accountId: item.uuid } }"
-        >
-          <div
-            class="color-box"
-            :style="{ backgroundColor: getColorByGroup(item) }"
-          ></div>
+        <div>
+          <router-link
+            :to="{ name: 'Account', params: { accountId: item.uuid } }"
+          >
+            <div
+              class="color-box"
+              :style="{ backgroundColor: getColorByGroup(item) }"
+            ></div>
 
-          {{ getShortName(item.title) }}
-        </router-link>
+            {{ getShortName(item.title) }}
+          </router-link>
+          <div v-if="item.accountOwner" class="text-caption text-medium-emphasis">
+            Main account:
+            <router-link
+              :to="{ name: 'Account', params: { accountId: item.accountOwner } }"
+            >
+              {{
+                getShortName(owners[item.accountOwner]?.title || item.accountOwner)
+              }}
+            </router-link>
+          </div>
+        </div>
         <div>
           <whmcs-btn :account="item" />
           <login-in-account-icon
@@ -118,6 +130,7 @@ import NotificationsCell from "@/components/ui/notificationsCell.vue";
 import AccountGrade from "@/components/ui/accountGrade.vue";
 import { gradeFilterConditions } from "@/accountGrades.js";
 import useSearch from "@/hooks/useSearch";
+import useEntityMap from "@/hooks/useEntityMap";
 
 const props = defineProps({
   modelValue: {
@@ -139,6 +152,8 @@ const { modelValue: value, singleSelect, customSearchParam, noSearch, customFilt
 const emit = defineEmits(["update:modelValue"]);
 
 const store = useStore();
+// the main accounts of the subaccounts listed, to name them under their titles
+const { map: owners, load: loadOwners } = useEntityMap("accounts");
 const router = useRouter();
 useSearch({
   name: props.tableName,
@@ -398,6 +413,7 @@ const goToBalance = (uuid) => {
 
 watch(accounts, () => {
   fetchError.value = "";
+  loadOwners(accounts.value.map((a) => a.accountOwner).filter(Boolean));
 });
 
 watch(searchFields, () => {
