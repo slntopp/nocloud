@@ -107,6 +107,13 @@ func (s *PubSub) ConsumerInit(ch rabbitmq.Channel, exchange, subtopic, col strin
 // sets the transient "_authoritative_dates" flag in the payload to bypass the
 // guard. The flag is stripped before persisting.
 //
+// payment_dates_gen is bumped when an admin save changes a payment date.
+// A monitoring snapshot loaded before that save carries the old generation
+// and must not restore the previous dates through the MAX guard. The same
+// generation still keeps the higher date, so a renewal is not rolled back.
+// An authoritative payload bumps the generation so a later stale snapshot
+// loses the same way.
+//
 // start_period_granted is kept once set. A stale snapshot that omits it would
 // make a redelivered start invoice grant the period a second time. An incoming
 // false clears it, which is how a refund of that invoice records the rewind.
@@ -126,7 +133,11 @@ LET force = @data["_authoritative_dates"] == true
 LET incoming = UNSET(@data, "_authoritative_dates")
 LET stored = DOCUMENT(@@collection, @key).data
 LET storedData = IS_OBJECT(stored) ? stored : {}
-LET guards = MERGE(APPEND([{}], (
+LET inGen = IS_NUMBER(incoming.payment_dates_gen) ? incoming.payment_dates_gen : 0
+LET stGen = IS_NUMBER(storedData.payment_dates_gen) ? storedData.payment_dates_gen : 0
+LET staleDates = NOT force AND stGen > inGen
+LET takeIncomingDates = force OR inGen > stGen
+LET guards = (takeIncomingDates OR staleDates) ? {} : MERGE(APPEND([{}], (
     FOR k IN ATTRIBUTES(incoming)
         FILTER k == "last_monitoring"
             OR k == "next_payment_date"
@@ -135,6 +146,18 @@ LET guards = MERGE(APPEND([{}], (
         FILTER IS_NUMBER(incoming[k]) AND IS_NUMBER(storedData[k])
         RETURN { [k]: MAX([storedData[k], incoming[k]]) }
 )))
+LET pinnedDates = staleDates ? MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        RETURN { [k]: storedData[k] }
+))) : {}
+LET datesGen = staleDates ? { payment_dates_gen: stGen }
+    : (force ? { payment_dates_gen: MAX([stGen, inGen]) + 1 }
+        : (MAX([stGen, inGen]) > 0 ? { payment_dates_gen: MAX([stGen, inGen]) } : {}))
 LET keptDates = MERGE(APPEND([{}], (
     FOR k IN ATTRIBUTES(storedData)
         FILTER k == "last_monitoring"
@@ -177,11 +200,13 @@ LET keepError = (!bound AND IS_STRING(stored.error) AND stored.error != "" AND i
     : {}
 LET merged = MERGE(
     incoming,
-    force ? {} : guards,
+    guards,
     keptDates,
+    pinnedDates,
     granted,
     revoked,
     frozenDates,
+    datesGen,
     bound ? { serviceId: serviceId } : {},
     keepError,
     { is_monitored: true }
