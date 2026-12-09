@@ -14,29 +14,30 @@
   >
     <template v-slot:[`item.title`]="{ item }">
       <div class="d-flex justify-space-between">
-        <div>
-          <router-link
-            :to="{ name: 'Account', params: { accountId: item.uuid } }"
-          >
-            <div
-              class="color-box"
-              :style="{ backgroundColor: getColorByGroup(item) }"
-            ></div>
+        <router-link
+          :to="{ name: 'Account', params: { accountId: item.uuid } }"
+        >
+          <div
+            class="color-box"
+            :style="{ backgroundColor: getColorByGroup(item) }"
+          ></div>
 
-            {{ getShortName(item.title) }}
-          </router-link>
-          <div v-if="item.accountOwner" class="text-caption text-medium-emphasis">
-            Main account:
-            <router-link
-              :to="{ name: 'Account', params: { accountId: item.accountOwner } }"
-            >
-              {{
-                getShortName(owners[item.accountOwner]?.title || item.accountOwner)
-              }}
-            </router-link>
-          </div>
-        </div>
-        <div>
+          {{ getShortName(item.title) }}
+        </router-link>
+        <div class="text-no-wrap">
+          <v-btn
+            v-if="item.accountOwner"
+            icon
+            variant="text"
+            size="small"
+            :to="{ name: 'Account', params: { accountId: item.accountOwner } }"
+          >
+            <v-icon>mdi-alpha-s-box</v-icon>
+            <v-tooltip activator="parent" location="top">
+              Subaccount of
+              {{ owners[item.accountOwner]?.title || item.accountOwner }}
+            </v-tooltip>
+          </v-btn>
           <whmcs-btn :account="item" />
           <login-in-account-icon
             v-if="['ROOT', 'ADMIN'].includes(item.access.level)"
@@ -152,7 +153,7 @@ const { modelValue: value, singleSelect, customSearchParam, noSearch, customFilt
 const emit = defineEmits(["update:modelValue"]);
 
 const store = useStore();
-// the main accounts of the subaccounts listed, to name them under their titles
+// the main accounts of the subaccounts listed, to name them in the S icon's tooltip
 const { map: owners, load: loadOwners } = useEntityMap("accounts");
 const router = useRouter();
 useSearch({
