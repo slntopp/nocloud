@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	autoTicketPrefix   = "auto_ticket"
-	ipPoolTicketPrefix = "ip_pool_ticket"
+	autoTicketPrefix        = "auto_ticket"
+	ipPoolTicketPrefix      = "ip_pool_ticket"
+	domainTakenTicketPrefix = "domain_taken_ticket"
 )
 
 type ccTicketProfile struct {
@@ -46,24 +47,31 @@ func resolveTicketProfile(eventKey string, values map[string]string) ccTicketPro
 	if overdue.SenderUUID == "" {
 		overdue.SenderUUID = overdueWhmcsSenderUUID
 	}
-	if eventKey != "ip_pool_exhausted" {
+
+	var prefix string
+	switch eventKey {
+	case "ip_pool_exhausted":
+		prefix = ipPoolTicketPrefix
+	case "domain_taken":
+		prefix = domainTakenTicketPrefix
+	default:
 		return overdue
 	}
 
-	ip := parseCCTicketProfile(values, ipPoolTicketPrefix)
-	if ip.Department == "" {
-		ip.Department = firstNonEmpty(overdue.Department, overdueDepartmentKey)
+	specific := parseCCTicketProfile(values, prefix)
+	if specific.Department == "" {
+		specific.Department = firstNonEmpty(overdue.Department, overdueDepartmentKey)
 	}
-	if ip.SenderUUID == "" {
-		ip.SenderUUID = firstNonEmpty(overdue.SenderUUID, overdueWhmcsSenderUUID)
+	if specific.SenderUUID == "" {
+		specific.SenderUUID = firstNonEmpty(overdue.SenderUUID, overdueWhmcsSenderUUID)
 	}
-	if ip.Responsible == "" {
-		ip.Responsible = overdue.Responsible
+	if specific.Responsible == "" {
+		specific.Responsible = overdue.Responsible
 	}
-	if len(ip.Admins) == 0 {
-		ip.Admins = overdue.Admins
+	if len(specific.Admins) == 0 {
+		specific.Admins = overdue.Admins
 	}
-	return ip
+	return specific
 }
 
 func ticketText(event *pb.Event, info EventInfo, profile ccTicketProfile) (topic, content string) {
@@ -89,20 +97,31 @@ func applyTicketPlaceholders(s string, info EventInfo, event *pb.Event) string {
 		clientName = info.Account
 	}
 	errMsg := eventError(event)
-	if errMsg == "" {
+	if errMsg == "" && event.GetKey() == "ip_pool_exhausted" {
 		errMsg = "ip pool exhausted"
 	}
 	replacer := strings.NewReplacer(
 		"{CLIENT_NAME}", clientName,
 		"{INSTANCE}", stripOverdueBillingDecor(info.Instance),
+		"{INSTANCE_UUID}", event.GetUuid(),
 		"{PRODUCT}", stripOverdueBillingDecor(info.Product),
 		"{IPS}", formatOverdueIPs(info.Ips),
 		"{SERVICE_DETAILS}", formatOverdueServiceDetails(info),
 		"{SERVICE}", info.Service,
 		"{ERROR}", errMsg,
 		"{ACCOUNT}", info.Account,
+		"{DOMAIN}", eventDataString(event, "domain"),
+		"{EXISTING_INSTANCE}", eventDataString(event, "existing_instance"),
+		"{EXISTING_TITLE}", eventDataString(event, "existing_title"),
 	)
 	return replacer.Replace(s)
+}
+
+func eventDataString(event *pb.Event, key string) string {
+	if event == nil || event.GetData() == nil {
+		return ""
+	}
+	return event.GetData()[key].GetStringValue()
 }
 
 func eventError(event *pb.Event) string {

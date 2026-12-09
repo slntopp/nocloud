@@ -20,6 +20,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/slntopp/nocloud-proto/access"
 	addonspb "github.com/slntopp/nocloud-proto/billing/addons"
 	dpb "github.com/slntopp/nocloud-proto/billing/descriptions"
@@ -31,10 +36,6 @@ import (
 	ps "github.com/slntopp/nocloud/pkg/pubsub"
 	"github.com/slntopp/nocloud/pkg/pubsub/services_registry"
 	"google.golang.org/protobuf/types/known/structpb"
-	"reflect"
-	"slices"
-	"strings"
-	"time"
 
 	"github.com/arangodb/go-driver"
 	"github.com/slntopp/nocloud/pkg/nocloud"
@@ -678,6 +679,60 @@ const updateAddonsQuery = `
 UPDATE DOCUMENT(@key) WITH { addons: @addons } IN @@collection
 `
 
+func isPaymentDateKey(key string) bool {
+	return key == "last_monitoring" || key == "next_payment_date" ||
+		strings.HasSuffix(key, "_last_monitoring") || strings.HasSuffix(key, "_next_payment_date")
+}
+
+func paymentDatesChanged(next, prev map[string]*structpb.Value) bool {
+	seen := map[string]struct{}{}
+	for k := range next {
+		if isPaymentDateKey(k) {
+			seen[k] = struct{}{}
+		}
+	}
+	for k := range prev {
+		if isPaymentDateKey(k) {
+			seen[k] = struct{}{}
+		}
+	}
+	for k := range seen {
+		n, nok := numberValue(next[k])
+		p, pok := numberValue(prev[k])
+		if nok != pok || n != p {
+			return true
+		}
+	}
+	return false
+}
+
+func numberValue(v *structpb.Value) (float64, bool) {
+	if v == nil {
+		return 0, false
+	}
+	return v.GetNumberValue(), true
+}
+
+func stampPaymentDates(inst, old *pb.Instance) {
+	if inst.GetData() == nil {
+		return
+	}
+	prev := int64(0)
+	if old.GetData() != nil && old.GetData()["payment_dates_gen"] != nil {
+		prev = int64(old.GetData()["payment_dates_gen"].GetNumberValue())
+	}
+	if paymentDatesChanged(inst.GetData(), old.GetData()) {
+		if g := int64(inst.GetData()["payment_dates_gen"].GetNumberValue()); g > prev {
+			prev = g
+		}
+		inst.Data["payment_dates_gen"] = structpb.NewNumberValue(float64(prev + 1))
+		return
+	}
+	if old.GetData() != nil && old.GetData()["payment_dates_gen"] != nil {
+		inst.Data["payment_dates_gen"] = old.GetData()["payment_dates_gen"]
+	}
+}
+
 func (ctrl *instancesController) Update(ctx context.Context, _ string, inst, oldInst *pb.Instance) error {
 	log := ctrl.log.Named("Update")
 	log.Debug("Updating Instance", zap.Any("instance", inst))
@@ -775,6 +830,7 @@ func (ctrl *instancesController) Update(ctx context.Context, _ string, inst, old
 		}
 	}
 
+	stampPaymentDates(inst, oldInst)
 	equalDatas := reflect.DeepEqual(inst.GetData(), oldInst.GetData())
 
 	if !equalDatas {
@@ -961,6 +1017,7 @@ func (ctrl *instancesController) UpdateWithPatch(ctx context.Context, _ string, 
 		}
 	}
 
+	stampPaymentDates(inst, oldInst)
 	equalDatas := reflect.DeepEqual(inst.GetData(), oldInst.GetData())
 	if !equalDatas && inst.Data != nil {
 		_, err := ctrl.db.Query(ctx, removeDataQuery, map[string]interface{}{
