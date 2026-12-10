@@ -134,9 +134,10 @@ func (s *PubSub) ConsumerInit(ch rabbitmq.Channel, exchange, subtopic, col strin
 // saved. Monitoring uses it so a tick cannot replace the whole data map.
 // Date guards still apply to whatever date keys the patch contains.
 const updateDataQuery = `
-LET force = @data["_authoritative_dates"] == true
-LET patch = @data["_patch"] == true
-LET incoming = UNSET(@data, "_authoritative_dates", "_patch")
+LET raw = @data
+LET force = IS_OBJECT(raw) ? raw["_authoritative_dates"] == true : false
+LET patch = IS_OBJECT(raw) ? raw["_patch"] == true : false
+LET incoming = IS_OBJECT(raw) ? UNSET(raw, "_authoritative_dates", "_patch") : {}
 LET stored = DOCUMENT(@@collection, @key).data
 LET storedData = IS_OBJECT(stored) ? stored : {}
 LET inGen = IS_NUMBER(incoming.payment_dates_gen) ? incoming.payment_dates_gen : 0
@@ -218,6 +219,7 @@ LET merged = MERGE(
     keepError,
     { is_monitored: true }
 )
+FILTER IS_OBJECT(raw)
 UPDATE DOCUMENT(@@collection, @key) WITH { data: bound ? UNSET(merged, "error") : merged } IN @@collection
 `
 
