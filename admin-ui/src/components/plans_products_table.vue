@@ -3,17 +3,17 @@
     <v-tabs
       class="rounded-t-lg"
       v-model="tabsIndex"
-      background-color="background-light"
+      bg-color="background-light"
     >
       <v-tab v-for="tab in tabs" :key="tab">{{ tab }}</v-tab>
     </v-tabs>
 
-    <v-tabs-items
+    <v-window
       v-model="tabsIndex"
-      style="background: var(--v-background-light-base)"
+      style="background: rgb(var(--v-theme-background-light))"
       class="rounded-b-lg"
     >
-      <v-tab-item v-for="tab in tabs" :key="tab">
+      <v-window-item v-for="tab in tabs" :key="tab">
         <nocloud-table
           table-name="plans-products"
           item-key="id"
@@ -24,7 +24,7 @@
           :show-expand="true"
           :items="productsArray"
           :headers="headers"
-          :expanded.sync="expanded"
+          v-model:expanded="expanded"
         >
           <template v-slot:top>
             <v-toolbar flat color="background">
@@ -33,11 +33,11 @@
               <v-spacer />
 
               <v-dialog width="90vw" v-model="isEditOpen">
-                <template v-slot:activator="{ on, attrs }">
-                  <v-btn
+                <template v-slot:activator="{ props }">
+                  <v-btn variant="elevated"
                     :disabled="selected.length < 1"
-                    v-bind="attrs"
-                    v-on="on"
+                   
+                    v-bind="props"
                     class="mr-2"
                     color="background-light"
                   >
@@ -46,19 +46,19 @@
                 </template>
 
                 <v-card class="pa-4">
-                  <v-subheader class="px-0"> Description: </v-subheader>
+                  <v-list-subheader class="px-0"> Description: </v-list-subheader>
                   <rich-editor v-model="newMeta.description" />
 
-                  <v-row class="mt-5" justify="end">
-                    <v-btn class="mx-2" @click="isEditOpen = false"
+                  <v-row class="mt-5 justify-end">
+                    <v-btn variant="elevated" class="mx-2" @click="isEditOpen = false"
                       >Close</v-btn
                     >
-                    <v-btn @click="saveNewMeta" class="mx-2">Save</v-btn>
+                    <v-btn variant="elevated" @click="saveNewMeta" class="mx-2">Save</v-btn>
                   </v-row>
                 </v-card>
               </v-dialog>
 
-              <v-btn
+              <v-btn variant="elevated"
                 :disabled="selected.length < 1"
                 class="mr-2"
                 color="background-light"
@@ -67,11 +67,32 @@
                 Copy
               </v-btn>
 
-              <v-btn class="mr-2" color="background-light" @click="addConfig">
+              <v-btn variant="elevated" class="mr-2" color="background-light" @click="addConfig">
                 Create
               </v-btn>
+              <v-menu v-if="type === 'mondoo'">
+                <template v-slot:activator="{ props: menuProps }">
+                  <v-btn
+                    variant="elevated"
+                    class="mr-2"
+                    color="background-light"
+                    v-bind="menuProps"
+                  >
+                    Add preset
+                  </v-btn>
+                </template>
+                <v-list density="compact">
+                  <v-list-item
+                    v-for="kind in mondooKinds"
+                    :key="kind.value"
+                    :title="kind.title"
+                    :subtitle="kind.subtitle"
+                    @click="addMondooPreset(kind.value)"
+                  />
+                </v-list>
+              </v-menu>
               <confirm-dialog @confirm="removeConfig">
-                <v-btn color="background-light" :disabled="selected.length < 1">
+                <v-btn variant="elevated" color="background-light" :disabled="selected.length < 1">
                   Delete
                 </v-btn>
               </confirm-dialog>
@@ -80,28 +101,28 @@
 
           <template v-slot:[`item.key`]="{ item }">
             <v-text-field
-              dense
-              :value="item.key"
+              density="compact"
+              :model-value="item.key"
               :rules="[rules.required]"
-              @change="(value) => changeProduct('key', value, item.id)"
+              @change="changeProduct('key', $event.target.value, item.id)"
             />
           </template>
           <template v-slot:[`item.title`]="{ item }">
             <v-text-field
-              dense
-              :value="item.title"
+              density="compact"
+              :model-value="item.title"
               :rules="[rules.required]"
-              @change="(value) => changeProduct('title', value, item.id)"
+              @change="changeProduct('title', $event.target.value, item.id)"
             />
           </template>
           <template v-slot:[`item.price`]="{ item }">
             <v-text-field
-              dense
+              density="compact"
               type="number"
               :suffix="defaultCurrency?.code"
-              :value="item.price"
+              :model-value="item.price"
               :rules="[rules.price]"
-              @change="(value) => changeProduct('price', value, item.id)"
+              @change="changeProduct('price', $event.target.value, item.id)"
             />
           </template>
           <template v-slot:[`item.period`]="{ item }">
@@ -115,28 +136,15 @@
           </template>
           <template v-slot:[`item.public`]="{ item }">
             <v-switch
-              :input-value="item.public"
-              @change="(value) => changeProduct('public', value, item.id)"
-            />
-          </template>
-          <template v-slot:[`item.meta.ai_site`]="{ item }">
-            <v-switch
-              :input-value="item.meta?.ai_site"
-              @change="
-                (value) =>
-                  changeProduct(
-                    'meta',
-                    { ...(item.meta || {}), ai_site: value },
-                    item.id
-                  )
-              "
+              :model-value="item.public"
+              @update:model-value="(value) => changeProduct('public', value, item.id)"
             />
           </template>
           <template v-slot:[`item.sorter`]="{ item }">
             <v-text-field
               type="number"
-              :value="item.sorter"
-              @change="(value) => changeProduct('sorter', value, item.id)"
+              :model-value="item.sorter"
+              @change="changeProduct('sorter', $event.target.value, item.id)"
             />
           </template>
           <template v-slot:[`item.group`]="{ item }">
@@ -144,23 +152,23 @@
               <v-select
                 v-if="productId !== item.id"
                 :items="[...groups.values()]"
-                :value="products[item.key]?.group"
-                @change="setGroup($event, item.id)"
+                :model-value="products[item.key]?.group"
+                @update:model-value="setGroup($event, item.id)"
               />
               <v-text-field v-else v-model="groupActionPayload" />
               <template v-if="productId !== item.id">
-                <v-btn icon @click="setGroupAction('edit', products[item.key])">
+                <v-btn icon variant="text" @click="setGroupAction('edit', products[item.key])">
                   <v-icon>mdi-pencil</v-icon>
                 </v-btn>
-                <v-btn icon @click="setGroupAction('add', products[item.key])">
+                <v-btn icon variant="text" @click="setGroupAction('add', products[item.key])">
                   <v-icon>mdi-plus</v-icon>
                 </v-btn>
               </template>
               <template v-else>
-                <v-btn icon @click="setGroupAction('')">
+                <v-btn icon variant="text" @click="setGroupAction('')">
                   <v-icon>mdi-cancel</v-icon>
                 </v-btn>
-                <v-btn icon @click="invokeGroupAction(item)">
+                <v-btn icon variant="text" @click="invokeGroupAction(item)">
                   <v-icon>mdi-content-save</v-icon>
                 </v-btn>
               </template>
@@ -169,10 +177,9 @@
           <template v-slot:[`item.kind`]="{ item }">
             <v-radio-group
               :disabled="isOneTime(item)"
-              row
-              mandatory
-              :value="item.kind"
-              @change="(value) => changeProduct('kind', value, item.id)"
+              inline
+              :model-value="item.kind"
+              @update:model-value="(value) => changeProduct('kind', value, item.id)"
             >
               <v-radio
                 v-for="(kind, i) of kinds"
@@ -186,15 +193,15 @@
 
           <template v-slot:[`item.meta.oneTime`]="{ item }">
             <v-switch
-              :input-value="item.meta?.oneTime"
-              @change="changeOneTime(item, $event)"
+              :model-value="item.meta?.oneTime"
+              @update:model-value="changeOneTime(item, $event)"
             />
           </template>
 
           <template v-slot:[`item.meta.highCPU`]="{ item }">
             <v-switch
-              :input-value="item.meta?.highCPU"
-              @change="changeHighCPU(item, $event)"
+              :model-value="item.meta?.highCPU"
+              @update:model-value="changeHighCPU(item, $event)"
             />
           </template>
 
@@ -209,19 +216,19 @@
             <td />
             <td :colspan="headers.length - 1">
               <v-text-field
-                dense
+                density="compact"
                 class="pt-4"
                 label="Image link"
                 v-if="type === 'empty' || type == 'bitrix24'"
-                :value="item.meta.image"
-                @input="changeImageLink($event, item.id)"
+                :model-value="item.meta.image"
+                @update:model-value="changeImageLink($event, item.id)"
               />
 
-              <v-subheader class="px-0"> Description: </v-subheader>
+              <v-list-subheader class="px-0"> Description: </v-list-subheader>
               <rich-editor
                 class="html-editor"
-                @input="changeProduct('description', $event, item.id)"
-                :value="item.description"
+                @update:model-value="changeProduct('description', $event, item.id)"
+                :model-value="item.description"
               />
 
               <template v-if="type === 'empty'">
@@ -234,38 +241,50 @@
                 />
               </template>
 
+              <template v-else-if="type === 'mondoo'">
+                <mondoo-product-fields
+                  :meta="item.meta"
+                  @update:meta="changeProduct('meta', $event, item.id)"
+                />
+              </template>
+
               <template v-else>
-                <v-subheader class="px-0"> Amount of resources </v-subheader>
+                <v-list-subheader class="px-0"> Amount of resources </v-list-subheader>
                 <json-editor
                   :json="item.resources"
                   @changeValue="changeProduct('amount', $event, item.id)"
                 />
               </template>
-              <v-row>
+              <plans-trial-fields
+                v-if="type === 'mondoo'"
+                :meta="item.meta"
+                @update:meta="changeProduct('meta', $event, item.id)"
+              />
+              <v-row v-if="type !== 'mondoo'">
                 <v-col>
-                  <v-subheader class="px-0 pt-4"
-                    >Installation price:</v-subheader
+                  <v-list-subheader class="px-0 pt-4"
+                    >Installation price:</v-list-subheader
                   >
                   <v-text-field
-                    dense
+                    density="compact"
                     type="number"
                     style="width: 150px"
-                    :value="item.installationFee"
+                    :model-value="item.installationFee"
                     :suffix="defaultCurrency"
-                    @input="
+                    @update:model-value="
                       (value) =>
                         changeProduct('installationFee', +value, item.id)
                     "
                   />
                 </v-col>
                 <v-col>
-                  <v-subheader class="px-0 pt-4">Min disk size:</v-subheader>
+                  <v-list-subheader class="px-0 pt-4">Min disk size:</v-list-subheader>
                   <v-text-field
-                    dense
+                    density="compact"
                     type="number"
                     style="width: 150px"
-                    :value="item.meta.minDiskSize"
-                    @input="
+                    :model-value="item.meta.minDiskSize"
+                    @update:model-value="
                       (value) =>
                         changeProduct(
                           'meta',
@@ -276,13 +295,13 @@
                   />
                 </v-col>
                 <v-col>
-                  <v-subheader class="px-0 pt-4">Max disk size:</v-subheader>
+                  <v-list-subheader class="px-0 pt-4">Max disk size:</v-list-subheader>
                   <v-text-field
-                    dense
+                    density="compact"
                     type="number"
                     style="width: 150px"
-                    :value="item.meta.maxDiskSize"
-                    @input="
+                    :model-value="item.meta.maxDiskSize"
+                    @update:model-value="
                       (value) =>
                         changeProduct(
                           'meta',
@@ -311,8 +330,8 @@
           v-else-if="tab === 'Addons'"
           :addons="addons"
         />
-      </v-tab-item>
-    </v-tabs-items>
+      </v-window-item>
+    </v-window>
   </div>
 </template>
 
@@ -328,6 +347,12 @@ import productAddonsDialog from "@/components/product_addons_dialog.vue";
 import confirmDialog from "@/components/confirmDialog.vue";
 import useCurrency from "@/hooks/useCurrency";
 import RichEditor from "@/components/ui/richEditor.vue";
+import plansTrialFields from "@/components/plans_trial_fields.vue";
+import mondooProductFields from "@/components/modules/mondoo/productFields.vue";
+import {
+  productKinds as mondooKinds,
+  productPreset as mondooPreset,
+} from "@/components/modules/mondoo/productKinds";
 
 const props = defineProps({
   addons: { type: Array, required: true },
@@ -376,11 +401,6 @@ const headers = computed(() =>
     { text: "Kind", value: "kind", width: 228 },
     { text: "Group", value: "group", width: 300 },
     { text: "Public", value: "public" },
-    type.value === "empty" && {
-      text: "Site constructor",
-      value: "meta.ai_site",
-      width: 160,
-    },
     { text: "Sorter", value: "sorter" },
     ["ione", "proxmox"].includes(type.value) && {
       text: "High CPU",
@@ -585,6 +605,26 @@ function addConfig() {
     resources: {},
     public: true,
     meta: {},
+    sorter: Object.keys(result).length,
+    id: Math.random().toString(16).slice(2),
+  };
+
+  changeProduct("products", result);
+  setProductsArray();
+}
+
+// A ready product for one of the two Mondoo kinds, to adjust and price.
+function addMondooPreset(kind) {
+  const result = { ...products.value };
+  const { key: base, ...preset } = mondooPreset(kind);
+  let key = base;
+  for (let n = 2; key in result; n++) key = `${base}_${n}`;
+  const group = groups.value.values().next().value ?? "default";
+  groups.value.set(group, group);
+  result[key] = {
+    ...preset,
+    key,
+    group,
     sorter: Object.keys(result).length,
     id: Math.random().toString(16).slice(2),
   };

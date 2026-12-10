@@ -494,6 +494,13 @@ FILTER LOWER(t["number"]) LIKE LOWER("%s") || t._key LIKE "%s" || t.meta["whmcs_
 				}
 				query += fmt.Sprintf(` FILTER LENGTH(INTERSECTION(@%s, t.instances)) > 0`, "instancesUuids")
 				vars["instancesUuids"] = values
+			} else if key == "uuid" {
+				values := value.GetListValue().AsSlice()
+				if len(values) == 0 {
+					continue
+				}
+				query += ` FILTER t._key in @invoiceUuids`
+				vars["invoiceUuids"] = values
 			} else if key == "no_group" {
 				noGroup = value.GetBoolValue()
 			} else if key == "account_groups" {
@@ -1231,7 +1238,7 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 	debitNet := graph.Round(inv.GetSubtotal(), invCurrency.Precision, invCurrency.Rounding)
 	rounded := graph.Round(balance, invCurrency.Precision, invCurrency.Rounding)
 	if rounded < debitNet {
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	if err = checkAdditionalProperties(invConf, *inv, acc); err != nil {
@@ -1274,11 +1281,11 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 			zap.String("invoice", inv.GetUuid()),
 			zap.Float64("balance_rounded", rounded),
 			zap.Float64("invoice_subtotal", inv.GetSubtotal()))
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	log.Debug("Generating transaction after invoice payment")
-	noCancelCtx := context.WithoutCancel(ctx)
+	noCancelCtx, runSuspendChecks := s.withDeferredSuspendChecks(context.WithoutCancel(ctx), log)
 	trCtx, err := graph.BeginTransaction(noCancelCtx, s.db, driver.TransactionCollections{
 		Exclusive: []string{schema.TRANSACTIONS_COL, schema.RECORDS_COL, schema.ACCOUNTS_COL, schema.INVOICES_COL},
 	})
@@ -1296,6 +1303,7 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 			log.Error("Failed to commit transaction")
 			return err
 		}
+		runSuspendChecks()
 		return nil
 	}
 
@@ -1325,6 +1333,13 @@ func (s *BillingServiceServer) executeNocloudPayWithBalance(ctx context.Context,
 	}
 
 	return connect.NewResponse(&pb.PayWithBalanceResponse{Success: true}), nil
+}
+
+// notEnoughBalance is the message the cabinet shows when PayWithBalance is refused.
+// A grpc status.Error is forwarded by Connect as code "unknown" and the text
+// "rpc error: code = FailedPrecondition desc = ...".
+func notEnoughBalance() error {
+	return connect.NewError(connect.CodeFailedPrecondition, errors.New("You do not have enough funds on your balance"))
 }
 
 func (s *BillingServiceServer) PayWithBalance(ctx context.Context, r *connect.Request[pb.PayWithBalanceRequest]) (*connect.Response[pb.PayWithBalanceResponse], error) {
@@ -1444,7 +1459,7 @@ func (s *BillingServiceServer) payWithBalanceWhmcsInvoice(ctx context.Context, i
 	if accCurrency == nil {
 		accCurrency = currConf.Currency
 	}
-	invCurrency := acc.Currency
+	invCurrency := accCurrency
 
 	if accCurrency.GetId() != invCurrency.GetId() {
 		var convErr error
@@ -1457,7 +1472,7 @@ func (s *BillingServiceServer) payWithBalanceWhmcsInvoice(ctx context.Context, i
 
 	rounded := graph.Round(balance, invCurrency.Precision, invCurrency.Rounding)
 	if rounded < float64(inv.Balance) {
-		return nil, status.Error(codes.FailedPrecondition, "Not enough balance to perform operation")
+		return nil, notEnoughBalance()
 	}
 
 	if errPay := s.whmcsGateway.PayInvoice(ctx, int(invId), true); errPay != nil {
@@ -1466,7 +1481,7 @@ func (s *BillingServiceServer) payWithBalanceWhmcsInvoice(ctx context.Context, i
 	}
 
 	log.Debug("Generating transaction after whmcs invoice payment")
-	noCancelCtx := context.WithoutCancel(ctx)
+	noCancelCtx, runSuspendChecks := s.withDeferredSuspendChecks(context.WithoutCancel(ctx), log)
 	trCtx, errTr := graph.BeginTransaction(noCancelCtx, s.db, driver.TransactionCollections{
 		Exclusive: []string{schema.TRANSACTIONS_COL, schema.RECORDS_COL, schema.ACCOUNTS_COL, schema.INVOICES_COL},
 	})
@@ -1484,6 +1499,7 @@ func (s *BillingServiceServer) payWithBalanceWhmcsInvoice(ctx context.Context, i
 			log.Error("Failed to commit transaction")
 			return errCmt
 		}
+		runSuspendChecks()
 		return nil
 	}
 	_, errTr = s.applyTransaction(ctxWithInternalAccess(trCtx), math.Min(balance, float64(inv.Balance)), requester, invCurrency, true, &applyTransactionMeta{
@@ -1575,6 +1591,13 @@ FILTER LOWER(t["number"]) LIKE LOWER("%s") || t._key LIKE "%s" || t.meta["whmcs_
 				}
 				query += fmt.Sprintf(` FILTER LENGTH(INTERSECTION(@%s, t.instances)) > 0`, "instancesUuids")
 				vars["instancesUuids"] = values
+			} else if key == "uuid" {
+				values := value.GetListValue().AsSlice()
+				if len(values) == 0 {
+					continue
+				}
+				query += ` FILTER t._key in @invoiceUuids`
+				vars["invoiceUuids"] = values
 			} else if key == "no_group" {
 				noGroup = value.GetBoolValue()
 			} else if key == "account_groups" {
@@ -2450,6 +2473,35 @@ func bundledInstanceAlreadyStarted(err error) bool {
 	return strings.Contains(err.Error(), "already has auto_start enabled")
 }
 
+func (s *BillingServiceServer) applyInstanceStartCredit(ctx context.Context, log *zap.Logger, inst *ipb.Instance, defCurr *pb.Currency, instanceID string) error {
+	acc, err := s.instances.GetInstanceOwner(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	cost, _, err := s.promocodes.GetDiscountPriceByInstance(inst, true, true)
+	if err != nil {
+		return fmt.Errorf("failed to get instance price: %w", err)
+	}
+	// Accounts without a currency are billed in the default one.
+	accCurr := acc.GetCurrency()
+	if accCurr == nil {
+		accCurr = defCurr
+	}
+	cost, err = s.currencies.Convert(ctx, defCurr, accCurr, cost)
+	if err != nil {
+		log.Error("Failed to convert cost", zap.Error(err))
+		return fmt.Errorf("failed to convert cost: %w", err)
+	}
+	if _, err = s.applyTransaction(ctx, -cost, acc.GetUuid(), accCurr, false, &applyTransactionMeta{
+		TransactionType: "transaction top-up",
+		InstanceUUID:    instanceID,
+		Description:     fmt.Sprintf("Instance start balance credit (%s)", instanceID),
+	}); err != nil {
+		return fmt.Errorf("failed to apply transaction: %w", err)
+	}
+	return nil
+}
+
 func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *zap.Logger, inv *graph.Invoice, defCurr *pb.Currency) (*graph.Invoice, error) {
 
 	switch inv.GetType() {
@@ -2491,27 +2543,28 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 			}
 			cfg["auto_start"] = structpb.NewBoolValue(true)
 			instNew.Config = cfg
-			// Add balance to compensate instance first payment
-			acc, err := s.instances.GetInstanceOwner(ctx, i)
-			if err != nil {
-				return inv, err
-			}
-			cost, _, err := s.promocodes.GetDiscountPriceByInstance(instOld.Instance, true, true)
-			if err != nil {
-				return inv, fmt.Errorf("failed to get instance price: %w", err)
-			}
-			cost, err = s.currencies.Convert(ctx, defCurr, acc.GetCurrency(), cost)
-			if err != nil {
-				log.Error("Failed to convert cost", zap.Error(err))
-				return inv, fmt.Errorf("failed to convert cost: %w", err)
-			}
-			_, err = s.applyTransaction(ctx, -cost, acc.GetUuid(), acc.GetCurrency(), false, &applyTransactionMeta{
-				TransactionType: "transaction top-up",
-				InstanceUUID:    i,
-				Description:     fmt.Sprintf("Instance start balance credit (%s)", i),
-			})
-			if err != nil {
-				return inv, fmt.Errorf("failed to apply transaction: %w", err)
+
+			// The credit is spendable, so a second invoice can be paid with it
+			// before the driver writes the real period. Prepaid static drivers
+			// already skip a period whose last_monitoring is in the future, so
+			// the invoice itself opens that period and nothing is returned.
+			if instNew.GetData()[startPeriodGrantedKey].GetBoolValue() {
+				log.Info("Prepaid period already granted, skipping start balance credit")
+			} else {
+				credit, driverType, err := s.instanceStartCreditsBalance(ctx, instNew.Instance)
+				if err != nil {
+					log.Error("Failed to decide start payment", zap.Error(err))
+					return inv, err
+				}
+				if credit {
+					log.Info("Applying instance start balance credit", zap.String("driver", driverType))
+					if err := s.applyInstanceStartCredit(ctx, log, instOld.Instance, defCurr, i); err != nil {
+						return inv, err
+					}
+				} else {
+					log.Info("Granting prepaid period instead of start balance credit", zap.String("driver", driverType))
+					grantStartPeriod(instNew.Instance, time.Now().Unix())
+				}
 			}
 
 			// Update instance in the end due to publish operations inside
@@ -2529,6 +2582,9 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 		for _, i := range inv.GetInstances() {
 			id := i
 			g.Go(func() error {
+				if s.renewalAlreadyApplied(ctx, log, inv, id) {
+					return nil
+				}
 				if err := s.instanceCommandsPub(&epb.Event{
 					Uuid: id,
 					Key:  services_registry.CommandInstanceInvoke,
@@ -2552,6 +2608,35 @@ func (s *BillingServiceServer) executePostPaidActions(ctx context.Context, log *
 	}
 
 	return inv, nil
+}
+
+func (s *BillingServiceServer) renewalAlreadyApplied(ctx context.Context, log *zap.Logger, inv *graph.Invoice, instanceID string) bool {
+	billed := billedRenewalExpiration(inv, instanceID)
+	if billed <= 0 {
+		return false
+	}
+	inst, err := s.instances.GetWithAccess(ctx, driver.NewDocumentID(schema.ACCOUNTS_COL, schema.ROOT_ACCOUNT_KEY), instanceID)
+	if err != nil || inst.Instance == nil {
+		log.Warn("Could not compare service expiration, renewing anyway", zap.String("instance", instanceID), zap.Error(err))
+		return false
+	}
+	if !serviceExpirationAhead(inst.Instance, billed) {
+		return false
+	}
+	log.Info("Service is already renewed past this invoice, not extending it again",
+		zap.String("instance", instanceID), zap.Int64("invoice_expiration", billed))
+	return true
+}
+
+func billedRenewalExpiration(inv *graph.Invoice, instanceID string) int64 {
+	if inv == nil {
+		return 0
+	}
+	b := inv.BillingData()
+	if b == nil || b.RenewalData == nil {
+		return 0
+	}
+	return b.RenewalData[instanceID].ExpirationTs
 }
 
 func (s *BillingServiceServer) executePostRefundActions(ctx context.Context, log *zap.Logger, inv *graph.Invoice) (*graph.Invoice, error) {
@@ -2579,6 +2664,14 @@ func (s *BillingServiceServer) executePostRefundActions(ctx context.Context, log
 
 	switch inv.GetType() {
 	case pb.ActionType_INSTANCE_START:
+		for _, i := range inv.GetInstances() {
+			if i == "" {
+				continue
+			}
+			if err := s.rewindGrantedStartPeriod(ctx, log, i); err != nil {
+				return inv, err
+			}
+		}
 		_z := 0
 		errs := &_z
 		m := &sync.Mutex{}

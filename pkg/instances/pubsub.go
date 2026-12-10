@@ -99,32 +99,104 @@ func (s *PubSub) ConsumerInit(ch rabbitmq.Channel, exchange, subtopic, col strin
 // monotonic: a stale writer (e.g. a monitoring tick that started before a
 // renewal committed) can never move them backwards. For those keys we keep
 // MAX(stored, incoming), so a paid renewal is never clobbered regardless of
-// message ordering between the monitoring and billing flows.
+// message ordering between the monitoring and billing flows. A snapshot that
+// simply omits a date key keeps the stored one: the tick loaded the instance
+// before the start invoice opened the period and would otherwise drop it, and
+// the next tick would charge that period again.
 //
 // A writer that legitimately needs to move a date backwards (e.g. cancel_renew)
 // sets the transient "_authoritative_dates" flag in the payload to bypass the
 // guard. The flag is stripped before persisting.
+//
+// payment_dates_gen is bumped when an admin save changes a payment date.
+// A monitoring snapshot loaded before that save carries the old generation
+// and must not restore the previous dates through the MAX guard. The same
+// generation still keeps the higher date, so a renewal is not rolled back.
+// An authoritative payload bumps the generation so a later stale snapshot
+// loses the same way.
+//
+// start_period_granted is kept once set. A stale snapshot that omits it would
+// make a redelivered start invoice grant the period a second time. An incoming
+// false clears it, which is how a refund of that invoice records the rewind.
+//
+// start_period_revoked is kept once set. While the incoming snapshot does not
+// carry it, stored payment dates win outright: the snapshot was loaded before
+// the refund and still has the paid-until dates. A later renewal loads the
+// flag with the instance and may move the dates forward again.
 //
 // serviceId, once stored, is kept. A monitoring tick that started before the
 // order finished publishes a snapshot without it and would otherwise drop the
 // binding, so the next tick orders again. error is kept only until that
 // binding exists: a snapshot that omits it must not clear a permanent order
 // failure, and a snapshot that brings serviceId clears it.
+//
+// _patch stores only the keys in the payload on top of the document already
+// saved. Monitoring uses it so a tick cannot replace the whole data map.
+// Date guards still apply to whatever date keys the patch contains.
 const updateDataQuery = `
 LET force = @data["_authoritative_dates"] == true
 LET patch = @data["_patch"] == true
 LET incoming = UNSET(@data, "_authoritative_dates", "_patch")
 LET stored = DOCUMENT(@@collection, @key).data
-LET base = IS_OBJECT(stored) ? stored : {}
-LET guards = MERGE(APPEND([{}], (
+LET storedData = IS_OBJECT(stored) ? stored : {}
+LET inGen = IS_NUMBER(incoming.payment_dates_gen) ? incoming.payment_dates_gen : 0
+LET stGen = IS_NUMBER(storedData.payment_dates_gen) ? storedData.payment_dates_gen : 0
+LET staleDates = NOT force AND stGen > inGen
+LET takeIncomingDates = force OR inGen > stGen
+LET guards = (takeIncomingDates OR staleDates) ? {} : MERGE(APPEND([{}], (
     FOR k IN ATTRIBUTES(incoming)
         FILTER k == "last_monitoring"
             OR k == "next_payment_date"
             OR RIGHT(k, 16) == "_last_monitoring"
             OR RIGHT(k, 18) == "_next_payment_date"
-        FILTER IS_NUMBER(incoming[k]) AND IS_NUMBER(stored[k])
-        RETURN { [k]: MAX([stored[k], incoming[k]]) }
+        FILTER IS_NUMBER(incoming[k]) AND IS_NUMBER(storedData[k])
+        RETURN { [k]: MAX([storedData[k], incoming[k]]) }
 )))
+LET pinnedDates = staleDates ? MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        RETURN { [k]: storedData[k] }
+))) : {}
+LET datesGen = staleDates ? { payment_dates_gen: stGen }
+    : (force ? { payment_dates_gen: MAX([stGen, inGen]) + 1 }
+        : (MAX([stGen, inGen]) > 0 ? { payment_dates_gen: MAX([stGen, inGen]) } : {}))
+LET keptDates = MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        FILTER !HAS(incoming, k) OR !IS_NUMBER(incoming[k])
+        RETURN { [k]: storedData[k] }
+)))
+LET granted = incoming.start_period_granted == false
+    ? { start_period_granted: false }
+    : (storedData.start_period_granted == true || incoming.start_period_granted == true
+        ? { start_period_granted: true }
+        : {})
+LET revoked = incoming.start_period_revoked == false
+    ? { start_period_revoked: false }
+    : (storedData.start_period_revoked == true || incoming.start_period_revoked == true
+        ? { start_period_revoked: true }
+        : {})
+LET freezeDates = storedData.start_period_revoked == true
+    AND incoming.start_period_revoked != true
+    AND incoming.start_period_revoked != false
+    AND NOT force
+LET frozenDates = freezeDates ? MERGE(APPEND([{}], (
+    FOR k IN ATTRIBUTES(storedData)
+        FILTER k == "last_monitoring"
+            OR k == "next_payment_date"
+            OR RIGHT(k, 16) == "_last_monitoring"
+            OR RIGHT(k, 18) == "_next_payment_date"
+        FILTER IS_NUMBER(storedData[k])
+        RETURN { [k]: storedData[k] }
+))) : {}
 LET storedService = (IS_NUMBER(stored.serviceId) AND stored.serviceId > 0) ? stored.serviceId : null
 LET incomingService = (IS_NUMBER(incoming.serviceId) AND incoming.serviceId > 0) ? incoming.serviceId : null
 LET serviceId = storedService != null ? storedService : incomingService
@@ -133,9 +205,15 @@ LET keepError = (!bound AND IS_STRING(stored.error) AND stored.error != "" AND i
     ? { error: stored.error }
     : {}
 LET merged = MERGE(
-    patch ? base : incoming,
+    patch ? storedData : incoming,
     patch ? incoming : {},
-    force ? {} : guards,
+    guards,
+    keptDates,
+    pinnedDates,
+    granted,
+    revoked,
+    frozenDates,
+    datesGen,
     bound ? { serviceId: serviceId } : {},
     keepError,
     { is_monitored: true }

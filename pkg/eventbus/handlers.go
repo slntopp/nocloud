@@ -56,6 +56,7 @@ var handlers = map[string]EventHandler{
 	"renew_failed_ticket":         OverdueTicketHandler,
 	"drive_mismatch_ticket":       OverdueTicketHandler,
 	"ip_pool_exhausted":           OverdueTicketHandler,
+	"domain_taken":                OverdueTicketHandler,
 }
 
 var getInstanceAccount = `
@@ -278,10 +279,14 @@ func parseChatUUIDFromCreate(respBody []byte) (string, error) {
 }
 
 func supportTicketCopy(event *pb.Event, info EventInfo) (topic, content string) {
-	if event.GetKey() == "ip_pool_exhausted" {
+	switch event.GetKey() {
+	case "ip_pool_exhausted":
 		return formatIPPoolTicketTopic(info), formatIPPoolTicketMessage(info, event)
+	case "domain_taken":
+		return formatDomainTakenTopic(info, event), formatDomainTakenMessage(info, event)
+	default:
+		return formatOverdueTicketTopic(info), formatOverdueTicketMessage(info)
 	}
-	return formatOverdueTicketTopic(info), formatOverdueTicketMessage(info)
 }
 
 func formatIPPoolTicketTopic(info EventInfo) string {
@@ -409,6 +414,168 @@ func formatRenewFailedTicketMessage(info EventInfo, action, errText string) stri
 		clientName, formatOverdueServiceDetails(info), action, errText)
 }
 
+func formatDomainTakenTopic(info EventInfo, event *pb.Event) string {
+	domain := domainTakenName(info, event)
+	if domainTakenConflict(event) {
+		return fmt.Sprintf("Домен занят: %s", domain)
+	}
+	return fmt.Sprintf("Не создана панель: %s", domain)
+}
+
+func formatDomainTakenMessage(info EventInfo, event *pb.Event) string {
+	domain := domainTakenName(info, event)
+	clientName := info.AccountTitle
+	if clientName == "" {
+		clientName = info.Account
+	}
+	data := event.GetData()
+	lines := []string{
+		"Здравствуйте.",
+		"",
+		fmt.Sprintf("Заказ хостинга принят. Панель для домена %s не создана.", domain),
+		"",
+	}
+	if errText := strings.TrimSpace(data["error"].GetStringValue()); errText != "" {
+		lines = append(lines, fmt.Sprintf("Ошибка cPanel: %s", errText))
+	}
+	lines = append(lines,
+		"",
+		fmt.Sprintf("Новая услуга: %s", formatOverdueServiceDetails(info)),
+		fmt.Sprintf("Новый инстанс: %s", event.GetUuid()),
+		fmt.Sprintf("Клиент: %s", clientName),
+		"",
+		"Нужно проверить, кому принадлежит домен, и решить, что делать с заказом.",
+		"",
+		"С уважением, служба поддержки.",
+	)
+	return strings.Join(lines, "\n")
+}
+
+// formatDomainOwnerNote is the internal comment. The customer never sees it:
+// it is sent as an admin-only chat note and as a WHMCS ticket note.
+func formatDomainOwnerNote(domain string, holder domainHolder) string {
+	if holder.Account == "" && holder.UUID == "" && holder.Email == "" {
+		return ""
+	}
+	who := strings.TrimSpace(holder.Title)
+	if who == "" {
+		who = holder.Account
+	}
+	lines := []string{
+		fmt.Sprintf("Домен %s уже занят.", domain),
+	}
+	if who != "" || holder.Account != "" {
+		lines = append(lines, fmt.Sprintf("Клиент: %s (%s)", who, holder.Account))
+	}
+	if holder.Email != "" {
+		lines = append(lines, "Почта: "+holder.Email)
+	}
+	service := strings.TrimSpace(holder.Service)
+	if service == "" {
+		service = strings.TrimSpace(holder.Instance)
+	}
+	if service != "" || holder.UUID != "" {
+		lines = append(lines, fmt.Sprintf("Услуга: %s (%s)", service, holder.UUID))
+	}
+	return strings.Join(lines, "\n")
+}
+
+type domainHolder struct {
+	Account  string `json:"account"`
+	Title    string `json:"title"`
+	Email    string `json:"email"`
+	Instance string `json:"instance"`
+	Service  string `json:"service"`
+	UUID     string `json:"uuid"`
+}
+
+func domainOwnerNote(ctx context.Context, db driver.Database, event *pb.Event) string {
+	id := strings.TrimSpace(event.GetData()["existing_instance"].GetStringValue())
+	if id == "" {
+		return ""
+	}
+	holder := domainHolder{
+		UUID:     id,
+		Instance: event.GetData()["existing_title"].GetStringValue(),
+	}
+	if looked, err := lookupDomainHolder(ctx, db, id); err == nil && looked != nil {
+		if looked.UUID == "" {
+			looked.UUID = id
+		}
+		if looked.Instance == "" {
+			looked.Instance = holder.Instance
+		}
+		holder = *looked
+	}
+	return formatDomainOwnerNote(domainTakenName(EventInfo{}, event), holder)
+}
+
+func lookupDomainHolder(ctx context.Context, db driver.Database, instanceUUID string) (*domainHolder, error) {
+	cursor, err := db.Query(ctx, `
+LET doc = DOCUMENT(@inst)
+LET srv = LAST(
+  FOR node, edge, path IN 2 INBOUND doc
+    GRAPH @permissions
+    FILTER path.edges[*].role == ["owner","owner"]
+    FILTER IS_SAME_COLLECTION(node, @@services)
+    RETURN node
+)
+LET account = LAST(
+  FOR node, edge, path IN 2 INBOUND srv
+    GRAPH @permissions
+    FILTER path.edges[*].role == ["owner","owner"]
+    FILTER IS_SAME_COLLECTION(node, @@accounts)
+    RETURN node
+)
+RETURN {
+  account: account._key,
+  title: account.title,
+  email: account.data.email,
+  instance: doc.title,
+  service: srv.title,
+  uuid: doc._key
+}
+`, map[string]interface{}{
+		"inst":        driver.NewDocumentID(schema.INSTANCES_COL, instanceUUID),
+		"permissions": schema.PERMISSIONS_GRAPH.Name,
+		"@services":   schema.SERVICES_COL,
+		"@accounts":   schema.ACCOUNTS_COL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close()
+	if !cursor.HasMore() {
+		return nil, nil
+	}
+	var holder domainHolder
+	if _, err := cursor.ReadDocument(ctx, &holder); err != nil {
+		return nil, err
+	}
+	return &holder, nil
+}
+
+func domainTakenName(info EventInfo, event *pb.Event) string {
+	if domain := strings.TrimSpace(event.GetData()["domain"].GetStringValue()); domain != "" {
+		return domain
+	}
+	if name := stripOverdueBillingDecor(info.Instance); name != "" {
+		return name
+	}
+	return event.GetUuid()
+}
+
+func domainTakenConflict(event *pb.Event) bool {
+	if event.GetData()["existing_instance"].GetStringValue() != "" {
+		return true
+	}
+	text := strings.ToLower(event.GetData()["error"].GetStringValue())
+	return strings.Contains(text, "already") ||
+		strings.Contains(text, "dns entry") ||
+		strings.Contains(text, "taken") ||
+		strings.Contains(text, "занят")
+}
+
 func formatDriveMismatchTicketTopic(info EventInfo, instanceUUID string) string {
 	name := stripOverdueBillingDecor(info.Instance)
 	if name == "" {
@@ -492,6 +659,26 @@ func OverdueTicketHandler(ctx context.Context, log *zap.Logger, event *pb.Event,
 			Enabled:    true,
 			Department: overdueDepartmentKey,
 			SenderUUID: overdueWhmcsSenderUUID,
+		}
+
+	case "domain_taken":
+		var botValues map[string]string
+		if defaults != nil && defaults.Bot != nil {
+			botValues = defaults.Bot.Values
+		}
+		profile := resolveTicketProfile(event.GetKey(), botValues)
+		if !profile.Enabled {
+			log.Info("domain ticket: disabled in chat settings, skipping", zap.String("instance", event.GetUuid()))
+			event.Type = "noop"
+			return event, nil
+		}
+		topic, message = ticketText(event, info, profile)
+		ticketConf = overdueAutoTicketConf{
+			Enabled:     true,
+			Department:  profile.Department,
+			Admins:      profile.Admins,
+			Responsible: profile.Responsible,
+			SenderUUID:  profile.SenderUUID,
 		}
 
 	case "ip_pool_exhausted":
@@ -686,6 +873,26 @@ func OverdueTicketHandler(ctx context.Context, log *zap.Logger, event *pb.Event,
 			zap.Int("status", sendStatus),
 			zap.String("chat", chatUUID),
 			zap.String("body", string(sendBody)))
+	} else if event.GetKey() == "domain_taken" {
+		if note := domainOwnerNote(ctx, db, event); note != "" {
+			noteStatus, noteBody, noteErr := overdueCCPost(ctx, "/cc.MessagesAPI/Send", map[string]any{
+				"chat":    chatUUID,
+				"content": note,
+				"kind":    1,
+			}, sendToken)
+			if noteErr != nil {
+				log.Warn("domain ticket: internal note", zap.Error(noteErr), zap.String("chat", chatUUID))
+			} else if noteStatus >= 300 {
+				log.Warn("domain ticket: internal note rejected",
+					zap.Int("status", noteStatus),
+					zap.String("chat", chatUUID),
+					zap.String("body", string(noteBody)))
+			}
+		}
+		log.Info("overdue ticket created with message",
+			zap.String("account", info.Account),
+			zap.String("instance", event.GetUuid()),
+			zap.String("chat", chatUUID))
 	} else {
 		log.Info("overdue ticket created with message",
 			zap.String("account", info.Account),

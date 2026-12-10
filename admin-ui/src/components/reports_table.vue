@@ -4,21 +4,21 @@
       <div style="max-width: 300px" class="mx-3">
         <date-picker
           label="from"
-          :value="duration.from"
-          @input="emit('input:duration', { ...duration, from: $event })"
+          :model-value="duration.from"
+          @update:model-value="emit('input:duration', { ...duration, from: $event })"
         />
       </div>
       <div style="max-width: 300px" class="mx-3">
         <date-picker
           label="to"
-          :value="duration.to"
-          @input="emit('input:duration', { ...duration, to: $event })"
+          :model-value="duration.to"
+          @update:model-value="emit('input:duration', { ...duration, to: $event })"
         />
       </div>
     </v-row>
     <nocloud-table
       :table-name="tableName"
-      @input="selectRecord"
+      @update:model-value="selectRecord"
       :headers="reportsHeaders"
       :items="reports"
       :loading="isLoading"
@@ -50,9 +50,9 @@
       <template v-slot:[`item.meta`]="{ item }">
         <v-chip
           class="mr-1"
-          small
-          v-for="{ value } in getItemMeta(item)"
-          :key="value"
+          size="small"
+          v-for="{ key, value } in getItemMeta(item)"
+          :key="key"
         >
           {{ value }}
         </v-chip>
@@ -68,14 +68,15 @@
       </template>
       <template v-slot:[`item.status`]="{ item }">
         <div class="d-flex justify-center">
-          <v-chip :color="getStatusColor(item)">
+          <v-chip variant="flat" :color="getStatusColor(item)">
             {{ getStatus(item) }}
           </v-chip>
         </div>
       </template>
       <template v-slot:[`item.instance`]="{ value }">
+        <span v-if="!value">-</span>
         <router-link
-          v-if="!isInstancesLoading"
+          v-else-if="!isInstancesLoading"
           :to="{ name: 'Instance', params: { instanceId: value } }"
         >
           {{ getShortName(getInstance(value)?.title || value) }}
@@ -92,7 +93,7 @@
             v-for="action in getReportActions(item)"
             :key="action.title"
             @click="callAction(item, action.action)"
-            small
+            size="small"
             :disabled="
               !!runningActionName &&
               (runningActionName !== action.action ||
@@ -104,7 +105,7 @@
               runningActionReportUuid === item.uuid
             "
             class="mx-1"
-            :icon="!!action.icon"
+            :icon="!!action.icon" variant="text"
           >
             <span v-if="!action.icon">
               {{ action.title }}
@@ -114,12 +115,13 @@
         </div>
       </template>
       <template v-slot:[`item.account`]="{ value }">
-        <router-link
-          v-if="!isAccountsLoading"
-          :to="{ name: 'Account', params: { accountId: value } }"
-        >
-          {{ getShortName(getAccount(value)?.title || value) }}
-        </router-link>
+        <span v-if="!value">-</span>
+        <template v-else-if="!isAccountsLoading">
+          <router-link :to="{ name: 'Account', params: { accountId: value } }">
+            {{ getShortName(getAccount(value)?.title || value) }}
+          </router-link>
+          <account-grade :account="getAccount(value)" />
+        </template>
         <v-skeleton-loader type="text" v-else />
       </template>
     </nocloud-table>
@@ -127,6 +129,7 @@
 </template>
 
 <script setup>
+import useEntityMap from "@/hooks/useEntityMap";
 import { toRefs, ref, computed, watch } from "vue";
 import api from "@/api";
 import NocloudTable from "@/components/table.vue";
@@ -134,8 +137,9 @@ import { useStore } from "@/store";
 import DatePicker from "@/components/ui/datePicker.vue";
 import useCurrency from "@/hooks/useCurrency";
 import { debounce, formatSecondsToDate, getShortName } from "@/functions";
-import { useRouter } from "vue-router/composables";
+import { useRouter } from "vue-router";
 import { formatPrice } from "../functions";
+import AccountGrade from "@/components/ui/accountGrade.vue";
 
 const props = defineProps({
   filters: { type: Object },
@@ -164,9 +168,16 @@ const runningActionName = ref("");
 const runningActionReportUuid = ref("");
 const fetchError = ref("");
 const options = ref({});
-const accounts = ref({});
-const isAccountsLoading = ref(false);
-const isInstancesLoading = ref(false);
+const {
+  map: accounts,
+  isLoading: isAccountsLoading,
+  load: loadAccounts,
+} = useEntityMap("accounts");
+const {
+  map: instances,
+  isLoading: isInstancesLoading,
+  load: loadInstances,
+} = useEntityMap("instances");
 
 const reportsHeaders = computed(() => {
   const headers = [
@@ -249,17 +260,67 @@ const getReportActions = (report) => {
   return actions;
 };
 
-const getReportType = (item) => {
-  const { transactionType: type } = item.meta;
+/**
+ * How the AI driver billed a request, from what it writes:
+ * - instance: made with an AI instance's token, a record on the instance with resource
+ *   AI-Provider-Fee (and transactionType system, as instance billing sets it);
+ * - key: made with an account's API key, meta.reason "AI provider usage" and meta.key;
+ * - account: made signed in as the account (a chat), meta.reason "AI provider usage", no key;
+ * - package: paid from an AI package, meta.reason "AI package credit" and meta.credit.
+ */
+const AI_RESOURCE = "AI-Provider-Fee";
+const AI_CHANNEL_TITLES = {
+  instance: "AI usage (instance token)",
+  key: "AI usage (API key)",
+  account: "AI usage (account)",
+  package: "AI package credit",
+};
 
-  if (!type) {
-    return "Unknown";
+const getAiChannel = (record) => {
+  const { reason, key } = record.meta || {};
+  if (reason === "AI package credit") {
+    return "package";
+  }
+  if (reason === "AI provider usage") {
+    return key ? "key" : "account";
+  }
+  return record.resource === AI_RESOURCE ? "instance" : null;
+};
+
+const getRecordItem = (record) => {
+  const item = record.product || record.resource;
+  const channel = getAiChannel(record);
+  if (channel) {
+    const name = item || (channel === "package" ? "AI package" : AI_RESOURCE);
+    const model = record.meta?.model;
+    return model ? `${name} (${model})` : name;
+  }
+  return item || record.meta?.description || "";
+};
+
+const getTypeTitle = (key) =>
+  transactionTypes.value.find((t) => t.key === key)?.title;
+
+const getReportType = (item) => {
+  const channel = getAiChannel(item);
+  if (channel) {
+    return AI_CHANNEL_TITLES[channel];
   }
 
-  return (
-    transactionTypes.value.find((t) => t.key === type)?.title ||
-    type.charAt(0).toUpperCase() + type.slice(1)
-  );
+  const { transactionType: type } = item.meta;
+
+  if (type) {
+    return getTypeTitle(type) || type.charAt(0).toUpperCase() + type.slice(1);
+  }
+
+  // a transaction created without a type: a negative cost tops the balance up
+  if (item.total > 0) {
+    return getTypeTitle("transaction top-up");
+  }
+  if (item.total < 0) {
+    return getTypeTitle("transaction payment");
+  }
+  return "Unknown";
 };
 
 const fetchReports = async () => {
@@ -285,7 +346,9 @@ const fetchReports = async () => {
         exec: r.exec,
         transactionUuid: r.meta?.transaction,
         currency: r.currency,
-        item: r.product || r.resource,
+        item: getRecordItem(r),
+        product: r.product,
+        resource: r.resource,
         uuid: r.uuid,
         instance: r.instance,
         account: r.account,
@@ -341,7 +404,7 @@ const init = async () => {
 };
 
 const getAccount = (value) => accounts.value[value];
-const getInstance = (value) => store.getters["instances/cached"].get(value);
+const getInstance = (value) => instances.value[value];
 
 const getStatus = (item) => {
   if (item.meta?.status) {
@@ -354,7 +417,7 @@ const getStatusColor = (item) => {
   return {
     Paid: "success",
     Unpaid: "error",
-    Terminate: "blue-grey darken-2",
+    Terminate: "blue-grey-darken-2",
     Draft: "blue",
     Cancelled: "warning",
   }[getStatus(item)];
@@ -369,11 +432,40 @@ const getItemMeta = (item) => {
     "transactionType",
     "no_discount_price",
     "type",
+    // shown in the type and product columns, or as the instance
+    "reason",
+    "model",
+    "instance_uuid",
   ];
 
   ignoredKeys.forEach((key) => delete meta[key]);
 
-  return Object.keys(meta).map((key) => ({ key: key, value: meta[key] }));
+  if (getAiChannel(item)) {
+    // the AI driver's own name, the same on all its records
+    delete meta.service;
+    // who made the request: worth a chip only when a sub-account spent on its owner
+    if (meta.user === item.account) {
+      delete meta.user;
+    }
+  }
+
+  const labels = {
+    key: () => `API key ${meta.key}`,
+    agent: () => `agent ${meta.agent}`,
+    user: () =>
+      `by ${getShortName(getAccount(meta.user)?.title || meta.user)}`,
+  };
+
+  return Object.keys(meta)
+    .filter((key) => meta[key] !== "" && meta[key] !== null && meta[key] !== undefined)
+    .map((key) => ({
+      key: key,
+      value: labels[key]
+        ? labels[key]()
+        : typeof meta[key] === "object"
+        ? JSON.stringify(meta[key])
+        : meta[key],
+    }));
 };
 
 const callAction = async (report, action) => {
@@ -436,32 +528,13 @@ watch(rates, () => {
 watch(filters, fetchReportsDebounced, { deep: true });
 watch(options, fetchReportsDebounced);
 
-watch(reports, async () => {
-  reports.value.forEach(async ({ account: uuid }) => {
-    isAccountsLoading.value = true;
-    try {
-      if (!accounts.value[uuid]) {
-        accounts.value[uuid] = api.accounts.get(uuid);
-        accounts.value[uuid] = await accounts.value[uuid];
-      }
-    } catch (err) {
-      accounts.value[uuid] = undefined;
-    } finally {
-      isAccountsLoading.value = Object.values(accounts.value).some(
-        (acc) => acc instanceof Promise
-      );
-    }
-  });
+watch(reports, () => {
+  loadAccounts([
+    ...reports.value.map(({ account }) => account),
+    // sub-accounts that spent on AI as their owner
+    ...reports.value.map(({ meta }) => meta?.user).filter(Boolean),
+  ]);
 
-  isInstancesLoading.value = true;
-  try {
-    await Promise.all(
-      reports.value.map(({ instance: uuid }) =>
-        store.dispatch("instances/fetchToCached", uuid)
-      )
-    );
-  } finally {
-    isInstancesLoading.value = false;
-  }
+  loadInstances(reports.value.map(({ instance }) => instance));
 });
 </script>
