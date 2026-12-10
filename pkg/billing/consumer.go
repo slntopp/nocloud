@@ -232,6 +232,9 @@ func (s *BillingServiceServer) processInvoiceStatusActionLocked(log *zap.Logger,
 		log.Error("Failed to patch invoice after actions were applied", zap.Error(err))
 		if inv.GetType() == bpb.ActionType_INSTANCE_RENEWAL || inv.GetType() == bpb.ActionType_INSTANCE_START {
 			_ = commit()
+			if event.GetKey() == billing.InvoicePaid {
+				s.reportPaidTakenDomains(log, inv)
+			}
 			log.Error("Actions weren't aborted. Invoice is broken")
 			return ps.NoNackErr(fmt.Errorf("failed to patch invoice: %w", err))
 		}
@@ -242,6 +245,7 @@ func (s *BillingServiceServer) processInvoiceStatusActionLocked(log *zap.Logger,
 	_ = commit()
 	if event.GetKey() == billing.InvoicePaid {
 		s.startBundledEmptyInstances(log, inv)
+		s.reportPaidTakenDomains(log, inv)
 	}
 	return nil
 }
