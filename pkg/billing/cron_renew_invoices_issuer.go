@@ -472,12 +472,14 @@ func nextRenewalBillDate(invoices []*graph.Invoice, instance string, expires, pe
 		}
 	}
 
+	// Bill the live expiration, same as before. The one exception is a manual
+	// renew that pushed that date one period past the month due now: charge
+	// the skipped month, and nothing behind it. A wider hole means the service
+	// is already paid further ahead, so it is not walked one month per run.
 	bill := expires
-	if latest > 0 && latest < expires {
-		bill = advanceRenewalExpiration(latest, period, started)
-		if bill > expires {
-			bill = expires
-		}
+	if next, ok := skippedRenewalPeriod(latest, expires, period, started); ok &&
+		isExp(now, next, period, nil) && !isExp(now, expires, period, nil) {
+		bill = next
 	}
 	if bill <= 0 || !isExp(now, bill, period, forcedDate) {
 		return 0, false
@@ -488,6 +490,24 @@ func nextRenewalBillDate(invoices []*graph.Invoice, instance string, expires, pe
 		}
 	}
 	return bill, true
+}
+
+// skippedRenewalPeriod is the single period between the latest invoice and the
+// live expiration. It is set only when the live date sits on the period right
+// after it.
+func skippedRenewalPeriod(latest, expires, period, started int64) (int64, bool) {
+	if latest <= 0 || latest >= expires {
+		return 0, false
+	}
+	next := advanceRenewalExpiration(latest, period, started)
+	if next <= 0 || next >= expires {
+		return 0, false
+	}
+	advanced := advanceRenewalExpiration(next, period, started)
+	if advanced < expires && expires-advanced >= 24*60*60 {
+		return 0, false
+	}
+	return next, true
 }
 
 func renewalExpirations(invoices []*graph.Invoice, instance string) []int64 {

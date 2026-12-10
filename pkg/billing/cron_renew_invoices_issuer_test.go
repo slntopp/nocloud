@@ -123,6 +123,42 @@ func TestServiceExpirationAhead(t *testing.T) {
 	}
 }
 
+func TestNextRenewalBillDate_prepaidFarAheadIsNotBackfilled(t *testing.T) {
+	const id = "inst"
+	nov2 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC).Unix()
+	june1 := time.Date(2027, 6, 1, 3, 0, 0, 0, time.UTC).Unix()
+	dec10 := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).Unix()
+
+	invoices := []*graph.Invoice{renewalInvoice(id, nov2)}
+	if _, ok := nextRenewalBillDate(invoices, id, june1, billingMonthSecs, nov2, dec10, renewalWindow, nil); ok {
+		t.Fatal("a service prepaid until June 2027 must not get a catch-up invoice")
+	}
+}
+
+func TestNextRenewalBillDate_oldInvoiceDoesNotWalk(t *testing.T) {
+	const id = "inst"
+	july2024 := time.Date(2024, 7, 24, 13, 11, 0, 0, time.UTC).Unix()
+	june2027 := time.Date(2027, 6, 1, 3, 0, 0, 0, time.UTC).Unix()
+	dec10 := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).Unix()
+
+	invoices := []*graph.Invoice{renewalInvoice(id, july2024)}
+	if _, ok := nextRenewalBillDate(invoices, id, june2027, billingMonthSecs, july2024, dec10, renewalWindow, nil); ok {
+		t.Fatal("an old invoice must not start a daily walk toward a far prepaid date")
+	}
+}
+
+func TestNextRenewalBillDate_overdueLiveDateStillBilled(t *testing.T) {
+	const id = "inst"
+	jan2 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
+	mar2 := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC).Unix()
+	dec10 := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).Unix()
+
+	got, ok := nextRenewalBillDate([]*graph.Invoice{renewalInvoice(id, jan2)}, id, mar2, billingMonthSecs, jan2, dec10, renewalWindow, nil)
+	if !ok || got != mar2 {
+		t.Fatalf("got %s ok %v, want the overdue live expiration %s", unixDate(got), ok, unixDate(mar2))
+	}
+}
+
 func TestNextRenewalBillDate_noHistoryUsesLiveDate(t *testing.T) {
 	const id = "inst"
 	dec2 := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC).Unix()
