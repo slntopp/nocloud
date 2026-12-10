@@ -80,8 +80,6 @@ type InstancesServer struct {
 
 	rdb redisdb.Client
 
-	events eventPublisher
-
 	monitoring *health.RoutineStatus
 
 	spSyncers map[string]*go_sync.Mutex
@@ -140,7 +138,6 @@ func NewInstancesServiceServer(logger *zap.Logger, db driver.Database, rbmq rabb
 		ca:         ca,
 		drivers:    make(map[string]driverpb.DriverServiceClient),
 		rdb:        rdb,
-		events:     newEventPublisher(log, rbmq),
 		monitoring: &health.RoutineStatus{
 			Routine: "Monitoring",
 			Status: &health.ServingStatus{
@@ -435,8 +432,6 @@ func (s *InstancesServer) Create(ctx context.Context, _req *connect.Request[pb.C
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
-	s.reportTakenDomain(ctx, newId, req.GetInstance())
-
 	return connect.NewResponse(&pb.CreateResponse{
 		Id:     newId,
 		Result: true,
@@ -577,8 +572,6 @@ func (s *InstancesServer) createWithAutoAssign(ctx context.Context, req *pb.Crea
 		s.rollbackInstance(ctx, newId)
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-
-	s.reportTakenDomain(ctx, newId, req.GetInstance())
 
 	return connect.NewResponse(&pb.CreateResponse{
 		Id:     newId,
