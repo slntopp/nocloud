@@ -68,6 +68,7 @@ type InstancesServer struct {
 	sp_ctrl    graph.ServicesProvidersController
 	srv_ctrl   graph.ServicesController
 	promo_ctrl graph.PromocodesController
+	addons     graph.AddonsController
 	acc_ctrl   graph.AccountsController
 	inv_ctrl   graph.InvoicesController
 	curr_ctrl  graph.CurrencyController
@@ -96,6 +97,7 @@ func NewInstancesServiceServer(logger *zap.Logger, db driver.Database, rbmq rabb
 	inv_ctrl := graph.NewInvoicesController(logger, db)
 	curr_ctrl := graph.NewCurrencyController(logger, db)
 	bp_ctrl := graph.NewBillingPlansController(logger, db)
+	addons := graph.NewAddonsController(logger, db)
 	ca := graph.NewCommonActionsController(logger, db)
 
 	log.Debug("Setting up StatesPubSub")
@@ -135,6 +137,7 @@ func NewInstancesServiceServer(logger *zap.Logger, db driver.Database, rbmq rabb
 		inv_ctrl:   inv_ctrl,
 		curr_ctrl:  curr_ctrl,
 		bp_ctrl:    bp_ctrl,
+		addons:     addons,
 		ca:         ca,
 		drivers:    make(map[string]driverpb.DriverServiceClient),
 		rdb:        rdb,
@@ -287,6 +290,10 @@ func (s *InstancesServer) Start(ctx context.Context, _req *connect.Request[pb.St
 
 	if !already {
 		instance.Config["auto_start"] = structpb.NewBoolValue(true)
+		if err = s.grantPrepaidStart(ctx, instance.Instance); err != nil {
+			log.Error("Failed to grant prepaid start period", zap.Error(err))
+			return nil, status.Error(codes.Internal, err.Error())
+		}
 		if err = s.ctrl.Update(ctx, "", instance.Instance, old); err != nil {
 			log.Error("Failed to update instance", zap.Error(err))
 			return nil, status.Error(codes.Internal, "Failed to update instance")
