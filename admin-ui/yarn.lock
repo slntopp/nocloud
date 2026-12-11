@@ -1466,13 +1466,18 @@ jodit-vue@^3.1.0:
   dependencies:
     jodit "^3.24.5"
 
-jodit@^3.24.5, jodit@^3.24.9:
+jodit@^3.24.5:
   version "3.24.9"
   resolved "https://registry.yarnpkg.com/jodit/-/jodit-3.24.9.tgz#575a0218996f31003c230f81db0f056132dea9b5"
   integrity sha512-t2d73v7GFbGI08ZzdCTwrzi8ZtoOG4icGzD6IIN2e+ghlpUKYxcHZ/Rmy6/mc6055172z+tv7QSr9BcOz6IOFQ==
   dependencies:
     autobind-decorator "^2.4.0"
     core-js "^3.28.0"
+
+jodit@^4.13.6:
+  version "4.13.6"
+  resolved "https://registry.yarnpkg.com/jodit/-/jodit-4.13.6.tgz#743148de5e0161d3a46c764b88651f5146e73abe"
+  integrity sha512-KC+6e4cP41Hz3UHsw5gyVeW3IfifFTcwWxQ9Stk6ET/vvc+UMeWh8zE7bZj5TQitTXWbcPgcVl6BP8wMQAxk0Q==
 
 js-cookie@^3.0.5:
   version "3.0.5"
