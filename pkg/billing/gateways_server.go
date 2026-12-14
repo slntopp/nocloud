@@ -149,11 +149,10 @@ func (s *PaymentGatewayServer) HandleViewInvoice(writer http.ResponseWriter, req
 				TaxID:      group.InvoiceParametersCustom.InvoiceFromFields.TaxId,
 			}
 		}
-		LogoURL = group.InvoiceParametersCustom.LogoUrl
 	} else {
 		Supplier = invConf.InvoiceFrom
-		LogoURL = invConf.LogoURL
 	}
+	LogoURL = InvoiceLogoURL
 
 	languageCode := viper.GetString("PRIMARY_LANGUAGE_CODE")
 	if account.GetLanguageCode() != "" {
@@ -269,11 +268,10 @@ func (s *PaymentGatewayServer) HandlePaymentAction(writer http.ResponseWriter, r
 				TaxID:      group.InvoiceParametersCustom.InvoiceFromFields.TaxId,
 			}
 		}
-		LogoURL = group.InvoiceParametersCustom.LogoUrl
 	} else {
 		Supplier = invConf.InvoiceFrom
-		LogoURL = invConf.LogoURL
 	}
+	LogoURL = InvoiceLogoURL
 
 	languageCode := viper.GetString("PRIMARY_LANGUAGE_CODE")
 	if account.GetLanguageCode() != "" {
