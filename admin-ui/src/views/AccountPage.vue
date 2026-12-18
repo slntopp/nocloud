@@ -30,6 +30,7 @@
         <component
           v-else-if="account && index === selectedTab && !isAccountNotFound"
           :is="tab.component"
+          :key="account.uuid"
           :account="account"
         />
       </v-window-item>
@@ -38,7 +39,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useStore } from "@/store";
 import config from "@/config.js";
@@ -148,6 +149,17 @@ onMounted(() => {
 
   fetchAccount();
 });
+
+// Going from one account to another (a subaccount's main account, say) keeps this page: load the
+// new account, the tabs remount with it.
+watch(
+  () => route.params?.accountId,
+  (id, previous) => {
+    if (!id || id === previous) return;
+    isAccountNotFound.value = false;
+    fetchAccount();
+  },
+);
 
 const fetchAccount = async () => {
   try {

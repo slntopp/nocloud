@@ -24,7 +24,20 @@
 
           {{ getShortName(item.title) }}
         </router-link>
-        <div>
+        <div class="text-no-wrap">
+          <v-btn
+            v-if="item.accountOwner"
+            icon
+            variant="text"
+            size="small"
+            :to="{ name: 'Account', params: { accountId: item.accountOwner } }"
+          >
+            <v-icon>mdi-alpha-s-box</v-icon>
+            <v-tooltip activator="parent" location="top">
+              Subaccount of
+              {{ owners[item.accountOwner]?.title || item.accountOwner }}
+            </v-tooltip>
+          </v-btn>
           <whmcs-btn :account="item" />
           <login-in-account-icon
             v-if="['ROOT', 'ADMIN'].includes(item.access.level)"
@@ -118,6 +131,7 @@ import NotificationsCell from "@/components/ui/notificationsCell.vue";
 import AccountGrade from "@/components/ui/accountGrade.vue";
 import { gradeFilterConditions } from "@/accountGrades.js";
 import useSearch from "@/hooks/useSearch";
+import useEntityMap from "@/hooks/useEntityMap";
 
 const props = defineProps({
   modelValue: {
@@ -139,6 +153,8 @@ const { modelValue: value, singleSelect, customSearchParam, noSearch, customFilt
 const emit = defineEmits(["update:modelValue"]);
 
 const store = useStore();
+// the main accounts of the subaccounts listed, to name them in the S icon's tooltip
+const { map: owners, load: loadOwners } = useEntityMap("accounts");
 const router = useRouter();
 useSearch({
   name: props.tableName,
@@ -398,6 +414,7 @@ const goToBalance = (uuid) => {
 
 watch(accounts, () => {
   fetchError.value = "";
+  loadOwners(accounts.value.map((a) => a.accountOwner).filter(Boolean));
 });
 
 watch(searchFields, () => {

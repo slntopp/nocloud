@@ -165,7 +165,6 @@
           readonly
           :model-value="owners[account.accountOwner]?.title || account.accountOwner"
           label="Main account"
-          hint="This account is a subaccount of it"
         >
           <template v-slot:append-inner>
             <router-link

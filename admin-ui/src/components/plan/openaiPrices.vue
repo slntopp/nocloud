@@ -508,6 +508,86 @@
                         </v-row>
                       </v-col>
                     </template>
+                    <template v-else-if="field.type === 'tiers'">
+                      <v-col cols="12" :key="field.subkey">
+                        <span class="key_text">{{ fieldLabel(field) }}</span>
+                        <div class="key_text mb-2">
+                          Above the given prompt length the whole request is
+                          billed at the tier prices. Empty: input is
+                          text_input, cache prices are the tier input, output
+                          is text_output.
+                        </div>
+                        <div
+                          v-for="(tier, index) in currentBillingSettings
+                            .billing[field.key][field.subkey]"
+                          :key="index"
+                          class="mb-4"
+                        >
+                          <v-row class="align-center">
+                            <v-col cols="2">
+                              <span class="key_text">Tier {{ index + 1 }}</span>
+                              <v-btn
+                                icon
+                                variant="text"
+                                @click="removeTier(field, index)"
+                                ><v-icon>mdi-delete</v-icon></v-btn
+                              >
+                            </v-col>
+                            <v-col cols="5">
+                              <v-text-field
+                                hide-details
+                                density="compact"
+                                variant="outlined"
+                                type="number"
+                                label="Above prompt tokens"
+                                :model-value="tier.above_prompt_tokens"
+                                @update:model-value="
+                                  tier.above_prompt_tokens = +$event
+                                "
+                              />
+                            </v-col>
+                          </v-row>
+                          <v-row
+                            class="align-center"
+                            v-for="name in tierPriceNames"
+                            :key="`${index}-${name}`"
+                          >
+                            <v-col cols="2">
+                              <span class="key_text">{{ name }}</span>
+                            </v-col>
+                            <v-col
+                              v-for="{
+                                key: priceKey,
+                                label: priceLabel,
+                              } in priceKeys"
+                              cols="5"
+                              :key="`${index}-${name}-${priceKey}`"
+                            >
+                              <v-text-field
+                                hide-details
+                                density="compact"
+                                variant="outlined"
+                                type="number"
+                                :label="priceLabel"
+                                :model-value="tier[name].price[priceKey]"
+                                @update:model-value="
+                                  tier[name].price[priceKey] = +$event
+                                "
+                              />
+                            </v-col>
+                          </v-row>
+                        </div>
+                        <v-row class="justify-end">
+                          <v-col cols="2">
+                            <v-btn
+                              :disabled="isSaveModelLoading"
+                              @click="addTier(field)"
+                              >Add tier</v-btn
+                            >
+                          </v-col>
+                        </v-row>
+                      </v-col>
+                    </template>
                     <template v-else-if="field.type === 'map-number'">
                       <v-col cols="12" :key="field.subkey">
                         <span class="key_text">{{ fieldLabel(field) }}</span>
@@ -933,6 +1013,54 @@ const normalizeAudioPrice = (value) => {
   return blank();
 };
 
+// A tier prices the whole request once its prompt is longer than
+// above_prompt_tokens. A price left empty falls back in the driver: input to
+// text_input, cached_input and cache_write to the tier input, output to
+// text_output, thinking_output to the larger of output and text_thinking_output.
+const tierPriceNames = [
+  "input",
+  "cached_input",
+  "cache_write",
+  "output",
+  "thinking_output",
+];
+
+const normalizeTier = (tier) => {
+  const next = { above_prompt_tokens: tier?.above_prompt_tokens || 0 };
+  for (const name of tierPriceNames) {
+    next[name] = { price: { ...emptyAudioPrice(), ...tier?.[name]?.price } };
+  }
+  return next;
+};
+
+const tiersToConfig = (tiers) =>
+  (tiers || [])
+    .filter((tier) => tier.above_prompt_tokens > 0)
+    .map((tier) => {
+      const saved = { above_prompt_tokens: tier.above_prompt_tokens };
+      for (const name of tierPriceNames) {
+        if (tier[name]?.price?.raw_amount) {
+          saved[name] = tier[name];
+        }
+      }
+      return saved;
+    })
+    .filter((tier) => tierPriceNames.some((name) => tier[name]))
+    .sort((a, b) => a.above_prompt_tokens - b.above_prompt_tokens);
+
+const addTier = (field) => {
+  currentBillingSettings.value.billing[field.key][field.subkey].push(
+    normalizeTier(null)
+  );
+};
+
+const removeTier = (field, index) => {
+  currentBillingSettings.value.billing[field.key][field.subkey].splice(
+    index,
+    1
+  );
+};
+
 const changeFee = (value) => {
   fee.value = JSON.parse(JSON.stringify(value));
 };
@@ -947,6 +1075,12 @@ const fieldsForTypes = {
         // Optional: a text model that reads pictures. Empty saves as null; test_config asks
         // image_output only of the image type.
         "tokens.image_input": "number",
+        // Optional too. Empty: the driver bills cached and cache-write tokens at
+        // text_input, and thinking at text_output.
+        "tokens.text_cached_input": "number",
+        "tokens.text_cache_write": "number",
+        "tokens.text_thinking_output": "number",
+        "tokens.text_tiers": "tiers",
         "other.web_search_price": "number",
       },
     ],
@@ -1036,6 +1170,18 @@ const setFee = () => {
                 rate[side].amount = getMarginedValue(
                   fee.value,
                   rate[side].raw_amount
+                );
+              }
+            }
+          } else if (fields[field] === "tiers") {
+            for (const tier of temp.billing[key][subkey]) {
+              for (const name of tierPriceNames) {
+                if (!tier[name]?.price) {
+                  continue;
+                }
+                tier[name].price.amount = getMarginedValue(
+                  fee.value,
+                  tier[name].price.raw_amount
                 );
               }
             }
@@ -1155,6 +1301,13 @@ const openBillingSettings = (item) => {
             next[resolution] = normalizeAudioPrice(current[resolution]);
           }
           temp.billing[key][subkey] = next;
+          continue;
+        }
+
+        if (fields[field] === "tiers") {
+          temp.billing[key][subkey] = (temp.billing[key][subkey] || []).map(
+            normalizeTier
+          );
           continue;
         }
 
@@ -1363,6 +1516,13 @@ const saveBillingSettings = async () => {
             enum: Object.keys(rates),
           };
           configModel.meta.request_parameters = params;
+        }
+
+        if (fields[field] === "tiers") {
+          const tiers = tiersToConfig(
+            currentBillingSettings.value.billing[key][subkey]
+          );
+          configModel.billing[key][subkey] = tiers.length ? tiers : null;
         }
 
         if (fields[field] === "map-number") {
