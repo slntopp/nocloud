@@ -37,7 +37,7 @@
             :rules="rules.req"
             @change="setValue('config.hostname', $event.target.value)"
             label="Hostname"
-            :model-value="instance.hostname?.password"
+            :model-value="instance.config?.hostname"
           />
         </v-col>
         <v-col cols="6">
@@ -139,7 +139,7 @@ const emits = defineEmits(["set-instance", "set-value"]);
 
 const osTypeKey = "VM Template|OS";
 
-const { setTariffAddons, getAvailableAddons, isAddonsLoading } =
+const { tarrifAddons, setTariffAddons, getAvailableAddons, isAddonsLoading } =
   useInstanceAddons(instance, (key, value) => setValue(key, value));
 
 const product = ref("");
@@ -190,8 +190,16 @@ onMounted(() => {
 const setValue = (key, value) => {
   emits("set-value", { key, value });
 
-  /* eslint-disable */
   switch (key) {
+    case "billing_plan": {
+      product.value = "";
+      addons.value = [];
+      selectedOs.value = undefined;
+      selectedAddons.value = [];
+      emits("set-value", { key: "product", value: undefined });
+      setTariffAddons();
+      break;
+    }
     case "product": {
       product.value = value;
       setValue(
@@ -199,18 +207,19 @@ const setValue = (key, value) => {
         value.endsWith("monthly") ? "monthly" : "annually"
       );
       setValue("config.id", fullProduct.value?.meta?.keywebId);
+      break;
     }
     case "data.existing": {
       setValue("data.serviceId", undefined);
+      break;
     }
   }
-  /* eslint-enable */
 };
 
 const setAddons = () => {
   const addons = [];
 
-  selectedAddons.value.concat(selectedOs.value).map((addon) => {
+  selectedAddons.value.concat(selectedOs.value).forEach((addon) => {
     if (!addon) {
       return;
     }
@@ -223,17 +232,27 @@ const setAddons = () => {
     }
 
     addons.push(addon.uuid);
-
-    setValue("addons", addons);
   });
+
+  setValue("addons", addons);
 };
+
+watch(duration, () => {
+  if (!product.value) return;
+  product.value = "";
+  addons.value = [];
+  selectedOs.value = undefined;
+  selectedAddons.value = [];
+  emits("set-value", { key: "product", value: undefined });
+  setTariffAddons();
+});
 
 watch(product, () => {
   setTariffAddons();
 });
 
-watch(isAddonsLoading, (value) => {
-  if (!value) {
+watch([isAddonsLoading, tarrifAddons], ([loading]) => {
+  if (!loading) {
     addons.value = getAvailableAddons() || [];
   }
 });
