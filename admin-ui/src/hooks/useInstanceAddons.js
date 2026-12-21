@@ -6,44 +6,51 @@ const useInstanceAddons = (instance, setValue) => {
 
   const tarrifAddons = ref([]);
   const fetchedAddons = ref({});
-  const isAddonsLoading = ref({});
+  const isAddonsLoading = ref(false);
 
   const setTariffAddons = () => {
     const addons = [];
-    if (instance.value.billing_plan && instance.value.billing_plan.addons) {
-      instance.value.billing_plan.addons.forEach((key) => addons.push(key));
-      if (instance.value.product) {
-        (instance.value.billing_plan.products[
-          instance.value.product
-        ].addons || []).forEach((key) => addons.push(key));
+    const plan = instance.value.billing_plan;
+    if (plan) {
+      (plan.addons || []).filter(Boolean).forEach((key) => addons.push(key));
+      if (instance.value.product && plan.products?.[instance.value.product]) {
+        (plan.products[instance.value.product].addons || [])
+          .filter(Boolean)
+          .forEach((key) => addons.push(key));
       }
     }
     tarrifAddons.value = addons;
   };
 
   watch(tarrifAddons, (value) => {
-    value.forEach(async (uuid) => {
-      try {
-        if (!fetchedAddons.value[uuid]) {
+    const pending = value.filter((uuid) => !fetchedAddons.value[uuid]);
+    if (pending.length > 0) {
+      isAddonsLoading.value = true;
+      pending.forEach(async (uuid) => {
+        try {
           fetchedAddons.value[uuid] = store.getters["addons/addonsClient"].get({
             uuid,
           });
           fetchedAddons.value[uuid] = (await fetchedAddons.value[uuid]).toJson();
+        } catch {
+          fetchedAddons.value[uuid] = undefined;
+        } finally {
+          setTimeout(() => {
+            isAddonsLoading.value = Object.values(fetchedAddons.value).some(
+              (acc) => acc instanceof Promise
+            );
+          }, 0);
         }
-      } catch {
-        fetchedAddons.value[uuid] = undefined;
-      } finally {
-        setTimeout(() => {
-          isAddonsLoading.value = Object.values(fetchedAddons.value).some(
-            (acc) => acc instanceof Promise
-          );
-        }, 0);
-      }
-    });
+      });
+    } else {
+      isAddonsLoading.value = Object.values(fetchedAddons.value).some(
+        (acc) => acc instanceof Promise
+      );
+    }
 
     setValue(
       "addons",
-      instance.value.addons.filter((addon) =>
+      (instance.value.addons || []).filter((addon) =>
         tarrifAddons.value.includes(addon)
       )
     );
@@ -52,7 +59,7 @@ const useInstanceAddons = (instance, setValue) => {
   const getAvailableAddons = () => {
     return tarrifAddons.value
       .map((uuid) => fetchedAddons.value[uuid])
-      .filter((addon) => !(addon instanceof Promise));
+      .filter((addon) => addon && !(addon instanceof Promise));
   };
 
   return {
