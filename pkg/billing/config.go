@@ -84,8 +84,9 @@ type InvoicesConf struct {
 	MustResetInvoiceNumberAt time.Time `json:"must_reset_invoice_number_at"`
 }
 
-// InvoiceLogoURL is the mark printed on invoices. The panel serves the same file.
-const InvoiceLogoURL = "https://global.support.by/logo.png"
+// legacyInvoiceLogoPlaceholder is the old non-existent default previously stored
+// in billing-invoices settings before logo_url became configurable.
+const legacyInvoiceLogoPlaceholder = "https://nocloud.com/logo.png"
 
 var (
 	routineSetting = &sc.Setting[RoutineConf]{
@@ -128,7 +129,7 @@ var (
 			ForceRequirePhoneVerification: false,
 
 			InvoiceFrom: InvoiceFromFields{Name: "SomeName", Address: "SomeAddress", City: "SomeCity", PostalCode: "123456", Country: "SomeCountry", TaxID: "123456789", CompanyDomain: "somecompany.com"},
-			LogoURL:     InvoiceLogoURL,
+			LogoURL:     "",
 		},
 		Description: "Invoices configuration",
 		Level:       access.Level_ADMIN,

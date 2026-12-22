@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/mux"
 	accesspb "github.com/slntopp/nocloud-proto/access"
 	pb "github.com/slntopp/nocloud-proto/billing"
+	accpb "github.com/slntopp/nocloud-proto/registry/accounts"
 	settingspb "github.com/slntopp/nocloud-proto/settings"
 	"github.com/slntopp/nocloud/pkg/graph"
 	"github.com/slntopp/nocloud/pkg/invoicei18n"
@@ -129,30 +130,10 @@ func (s *PaymentGatewayServer) HandleViewInvoice(writer http.ResponseWriter, req
 		}
 	}
 
-	var (
-		Supplier InvoiceFromFields
-		Buyer    InvoiceFromFields
-
-		LogoURL     string
-		InvoiceBody = invoice.Invoice
-		Gateways    = gateways
-	)
-
-	if group.HasOwnInvoiceBase && group.InvoiceParametersCustom != nil {
-		if group.InvoiceParametersCustom.InvoiceFromFields != nil {
-			Supplier = InvoiceFromFields{
-				Name:       group.InvoiceParametersCustom.InvoiceFromFields.Name,
-				Address:    group.InvoiceParametersCustom.InvoiceFromFields.Address,
-				City:       group.InvoiceParametersCustom.InvoiceFromFields.City,
-				PostalCode: group.InvoiceParametersCustom.InvoiceFromFields.PostalCode,
-				Country:    group.InvoiceParametersCustom.InvoiceFromFields.Country,
-				TaxID:      group.InvoiceParametersCustom.InvoiceFromFields.TaxId,
-			}
-		}
-	} else {
-		Supplier = invConf.InvoiceFrom
-	}
-	LogoURL = InvoiceLogoURL
+	Supplier, LogoURL := resolveInvoiceSupplierAndLogo(group, invConf, viper.GetString("INVOICE_LOGO_URL"))
+	var Buyer InvoiceFromFields
+	InvoiceBody := invoice.Invoice
+	Gateways := gateways
 
 	languageCode := viper.GetString("PRIMARY_LANGUAGE_CODE")
 	if account.GetLanguageCode() != "" {
@@ -169,6 +150,49 @@ func (s *PaymentGatewayServer) HandleViewInvoice(writer http.ResponseWriter, req
 	writer.Header().Set("Expires", "0")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(generateViewInvoiceHTML(InvoiceBody, Gateways, Supplier, Buyer, LogoURL, languageCode, invoice.GetStatus() != pb.BillingStatus_UNPAID, false, invConf.WhmcsPaidOnBalancePayment)))
+}
+
+// resolveInvoiceSupplierAndLogo picks the invoice supplier block and logo URL
+// in precedence order: custom account group settings > global billing-invoices
+// settings > INVOICE_LOGO_URL env fallback. The legacy placeholder URL is treated
+// as unset so old persisted defaults do not block the env fallback.
+func resolveInvoiceSupplierAndLogo(group *accpb.AccountGroup, invConf InvoicesConf, envLogoURL string) (InvoiceFromFields, string) {
+	var supplier InvoiceFromFields
+	if group != nil && group.HasOwnInvoiceBase && group.InvoiceParametersCustom != nil {
+		if group.InvoiceParametersCustom.InvoiceFromFields != nil {
+			supplier = InvoiceFromFields{
+				Name:       group.InvoiceParametersCustom.InvoiceFromFields.Name,
+				Address:    group.InvoiceParametersCustom.InvoiceFromFields.Address,
+				City:       group.InvoiceParametersCustom.InvoiceFromFields.City,
+				PostalCode: group.InvoiceParametersCustom.InvoiceFromFields.PostalCode,
+				Country:    group.InvoiceParametersCustom.InvoiceFromFields.Country,
+				TaxID:      group.InvoiceParametersCustom.InvoiceFromFields.TaxId,
+			}
+		}
+	} else {
+		supplier = invConf.InvoiceFrom
+	}
+	return supplier, resolveInvoiceLogoURL(group, invConf, envLogoURL)
+}
+
+func resolveInvoiceLogoURL(group *accpb.AccountGroup, invConf InvoicesConf, envLogoURL string) string {
+	if group != nil && group.HasOwnInvoiceBase && group.InvoiceParametersCustom != nil {
+		if u := strings.TrimSpace(group.InvoiceParametersCustom.LogoUrl); isUsableLogoURL(u) {
+			return u
+		}
+	}
+	if u := strings.TrimSpace(invConf.LogoURL); isUsableLogoURL(u) {
+		return u
+	}
+	if u := strings.TrimSpace(envLogoURL); isUsableLogoURL(u) {
+		return u
+	}
+	return ""
+}
+
+func isUsableLogoURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	return u != "" && u != legacyInvoiceLogoPlaceholder
 }
 
 func buildBuyerSection(name string, dataMap map[string]any, languageCode string) InvoiceFromFields {
@@ -250,28 +274,9 @@ func (s *PaymentGatewayServer) HandlePaymentAction(writer http.ResponseWriter, r
 	}
 	invConf := MakeInvoicesConf(s.log, &s.settingsClient)
 
-	var (
-		Supplier    InvoiceFromFields
-		Buyer       InvoiceFromFields
-		LogoURL     string
-		InvoiceBody = invoice.Invoice
-	)
-
-	if group.HasOwnInvoiceBase && group.InvoiceParametersCustom != nil {
-		if group.InvoiceParametersCustom.InvoiceFromFields != nil {
-			Supplier = InvoiceFromFields{
-				Name:       group.InvoiceParametersCustom.InvoiceFromFields.Name,
-				Address:    group.InvoiceParametersCustom.InvoiceFromFields.Address,
-				City:       group.InvoiceParametersCustom.InvoiceFromFields.City,
-				PostalCode: group.InvoiceParametersCustom.InvoiceFromFields.PostalCode,
-				Country:    group.InvoiceParametersCustom.InvoiceFromFields.Country,
-				TaxID:      group.InvoiceParametersCustom.InvoiceFromFields.TaxId,
-			}
-		}
-	} else {
-		Supplier = invConf.InvoiceFrom
-	}
-	LogoURL = InvoiceLogoURL
+	Supplier, LogoURL := resolveInvoiceSupplierAndLogo(group, invConf, viper.GetString("INVOICE_LOGO_URL"))
+	var Buyer InvoiceFromFields
+	InvoiceBody := invoice.Invoice
 
 	languageCode := viper.GetString("PRIMARY_LANGUAGE_CODE")
 	if account.GetLanguageCode() != "" {
@@ -688,6 +693,11 @@ $footer.electronic_valid
 </div>`
 	}
 
+	var logoHTML string
+	if u := strings.TrimSpace(logoURL); u != "" {
+		logoHTML = `<img src="` + html.EscapeString(u) + `" alt="Logo" />`
+	}
+
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, `<!doctype html>
 <html lang="%s">
@@ -808,7 +818,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:0}
 
 	<div class="header">
 		<div class="brand">
-			<img src="%s" alt="Logo" />
+			%s
 			<div>
 				<div style="font-weight:700;font-size:18px;color:#CCE67F;">%s # %s</div>
 				<div class="small">$invoice.status_label <span class="badge %s">%s</span></div>
@@ -911,7 +921,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:0}
 </html>`,
 		l,
 		titleKey,
-		html.EscapeString(coalesce(logoURL, "")),
+		logoHTML,
 		titleKey,
 		html.EscapeString(coalesce(invoiceBody.GetNumber(), invoiceBody.GetUuid())),
 		statusClass(invoiceBody.GetStatus()), statusKey(invoiceBody.GetStatus()),
