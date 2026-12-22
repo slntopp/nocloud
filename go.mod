@@ -14,7 +14,7 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/websocket v1.5.1
 	github.com/grpc-ecosystem/go-grpc-middleware v1.4.0
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.20.0
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0
 	github.com/maitres/number-to-words v0.0.0-20230503125140-a21d9e27dd01
 	github.com/pariz/gountries v0.1.6
 	github.com/pkg/sftp v1.13.7
