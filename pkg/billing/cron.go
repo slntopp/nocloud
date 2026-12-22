@@ -218,6 +218,7 @@ func (s *BillingServiceServer) dailyCronJobAction(ctx context.Context, log *zap.
 	s.WhmcsInvoicesSyncerCronJob(ctx, log)
 	s.CollectSystemReport(ctx, log)
 	s.DeleteOrphanVPNInstances(ctx, log)
+	s.DeleteUnpaidInstancesCronJob(ctx, log)
 	s.AccountSpendingCronJob(ctx, log)
 }
 
