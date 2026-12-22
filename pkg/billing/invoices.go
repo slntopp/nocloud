@@ -2406,10 +2406,33 @@ func (s *BillingServiceServer) CreateRenewalInvoice(ctx context.Context, _req *c
 		inv.Status = pb.BillingStatus_DRAFT
 	}
 
-	return s.CreateInvoice(ctxWithInternalAccess(ctx), connect.NewRequest(&pb.CreateInvoiceRequest{
+	created, err := s.CreateInvoice(ctxWithInternalAccess(ctx), connect.NewRequest(&pb.CreateInvoiceRequest{
 		IsSendEmail: true,
 		Invoice:     inv,
 	}))
+	if err != nil {
+		return created, err
+	}
+	// A forced date (the first invoice of a trial) stands for the invoice just
+	// made. Left in place, the renewal cron would issue the next period's
+	// invoice on that date as well, a month early.
+	if forcedRenewInvoiceSettled(inst.Instance, created.Msg) {
+		zero := int64(0)
+		if err := s.instances.SetForcedRenewInvoice(ctx, inst.Instance, &zero); err != nil {
+			log.Error("Failed to clear the forced renewal invoice date", zap.Error(err))
+		}
+	}
+	return created, nil
+}
+
+// forcedRenewInvoiceSettled says whether a renewal invoice made by hand takes
+// the place of the instance's forced renewal invoice: the instance has one
+// pending and the invoice is a real one, not a draft.
+func forcedRenewInvoiceSettled(inst *ipb.Instance, inv *pb.Invoice) bool {
+	if inv == nil || inv.GetStatus() == pb.BillingStatus_DRAFT {
+		return false
+	}
+	return inst.GetMeta().GetNextForcedRenewInvoice() > 0
 }
 
 func (s *BillingServiceServer) _HandleGetSingleInvoice(ctx context.Context, acc, uuid string) (*connect.Response[pb.Invoices], error) {
