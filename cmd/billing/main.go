@@ -113,6 +113,7 @@ func init() {
 	viper.SetDefault("INSTANCES_MIGRATIONS_FILE", "./instances_invoices.csv")
 	viper.SetDefault("PRIMARY_LANGUAGE_CODE", "en")
 	viper.SetDefault("GOTENBERG_HOST", "gotenberg:3000")
+	viper.SetDefault("INVOICE_LOGO_URL", "")
 	viper.SetDefault("BILLING_WHMCS_MODULE_SECRET", "")
 
 	viper.SetDefault("SETTINGS_HOST", "settings:8000")

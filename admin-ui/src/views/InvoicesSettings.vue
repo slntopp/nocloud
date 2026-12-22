@@ -58,6 +58,15 @@
           label="Top up item message"
         />
 
+        <v-text-field
+          :loading="isSettingsLoading"
+          v-model="newSettings.logo_url"
+          label="Invoice logo URL"
+          hint="Fallback comes from INVOICE_LOGO_URL env; custom account group logo overrides this."
+          persistent-hint
+          class="mb-2"
+        />
+
         <v-switch
           :loading="isSettingsLoading"
           v-model="newSettings.force_require_phone_verification"
