@@ -34,7 +34,7 @@
     "vnc-ui-vue": "^1.0.0",
     "vue": "^3.5.0",
     "vue-echarts": "^7.0.3",
-    "vue-i18n": "^11.4.0",
+    "vue-i18n": "^11.4.22",
     "vue-router": "^4.6.0",
     "vue3-apexcharts": "^1.11.3",
     "vuetify": "^4.3.3",
